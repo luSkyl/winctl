@@ -13,6 +13,7 @@ WinCtl is not an autonomous agent. It does not plan tasks. It only exposes deskt
 - `click`, `move`, `type`, `paste`, `hotkey`, `key`, `scroll`, `wait`
 - `ocr`, `find-text`, `click-text` with optional Tesseract/Pillow dependencies
 - `inspect` with optional `pywinauto`
+- `tokenize`, `click-token`, `wait-window`, `wait-text`, `wait-token`
 - JSON output and action logging to `runs/actions.jsonl`
 - `--dry-run`, action delay, and optional `--after` screenshots
 
@@ -53,6 +54,8 @@ cd E:\javaProject\winctl
 python -m winctl observe
 python -m winctl active-window
 python -m winctl launch notepad --wait-title Notepad --focus
+python -m winctl tokenize
+python -m winctl click-token 1 --dry-run --expect-title Notepad
 python -m winctl paste "hello from agent" --expect-title Notepad --after
 python -m winctl observe
 ```
@@ -84,12 +87,34 @@ python -m winctl scroll -5
 
 Every action outputs JSON. Actions append a line to `runs/actions.jsonl`.
 
+## Token Workflow
+
+`tokenize` combines the active window, optional UI Automation data, and optional OCR data into a stable list of tokens. The latest result is saved to `runs\tokens.json`.
+
+```powershell
+python -m winctl observe
+python -m winctl tokenize
+python -m winctl click-token 1 --dry-run
+python -m winctl click-token 1 --expect-title "Notepad" --after
+python -m winctl observe
+```
+
+Tokens include `id`, `type`, `text`, `name`, `source`, `rect`, `center`, `confidence`, and `clickable`. When OCR or UIA dependencies are missing, `tokenize` still returns active-window tokens and includes diagnostics.
+
+Waiting commands are non-destructive and output JSON:
+
+```powershell
+python -m winctl wait-window "Notepad" --timeout 10
+python -m winctl wait-token "OK" --timeout 10
+python -m winctl wait-text "Done" --timeout 10
+```
+
 ## OCR and Text Clicking
 
 ```powershell
 python -m winctl ocr
-python -m winctl find-text "确定"
-python -m winctl click-text "确定" --after
+python -m winctl find-text "OK"
+python -m winctl click-text "OK" --after
 ```
 
 If OCR dependencies are unavailable, the command fails with an installation hint while the rest of WinCtl continues to work.
@@ -105,6 +130,7 @@ This uses optional `pywinauto`. Some apps do not expose useful UI Automation tre
 ## Safety Protocol
 
 - Observe before acting.
+- Prefer `tokenize` and `click-token` over raw coordinates.
 - Prefer text/control selectors over coordinates when reliable.
 - Verify after each action.
 - Stop before destructive actions, payments, account changes, sending messages, deleting files, installing software, auth prompts, password entry, or 2FA.

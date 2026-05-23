@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import json
-
 from winctl.cli import build_parser, execute
+from winctl import tokens
 
 
 def test_parser_accepts_core_commands() -> None:
@@ -50,3 +49,62 @@ def test_launch_options_parse_after_command() -> None:
     payload, exit_code = execute(args)
     assert exit_code == 0
     assert payload["args"]["command"] == "notepad"
+
+
+def test_click_token_dry_run_reads_tokens_file(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {
+                    "id": 7,
+                    "type": "button",
+                    "text": "OK",
+                    "name": "OK",
+                    "source": "uia",
+                    "rect": {"left": 10, "top": 20, "right": 50, "bottom": 60, "width": 40, "height": 40},
+                    "center": {"x": 30, "y": 40},
+                    "confidence": 1.0,
+                    "clickable": True,
+                    "metadata": {},
+                }
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["click-token", "7", "--tokens-path", str(tokens_path), "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["dry_run"] is True
+    assert payload["args"]["x"] == 30
+    assert payload["args"]["y"] == 40
+
+
+def test_click_token_missing_returns_error(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens({"tokens": []}, tokens_path)
+    parser = build_parser()
+    args = parser.parse_args(["click-token", "99", "--tokens-path", str(tokens_path), "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 2
+    assert payload["ok"] is False
+    assert payload["error"] == "Token not found"
+
+
+def test_token_sorting_prefers_sources_then_position() -> None:
+    raw_tokens = [
+        {"source": "ocr", "text": "B", "rect": {"top": 1, "left": 1}, "name": None},
+        {"source": "uia", "text": "C", "rect": {"top": 100, "left": 100}, "name": None},
+        {"source": "active_window", "text": "A", "rect": {"top": 999, "left": 999}, "name": None},
+        {"source": "uia", "text": "D", "rect": {"top": 10, "left": 5}, "name": None},
+    ]
+    sorted_tokens = tokens._sort_tokens(raw_tokens)
+    assert [token["text"] for token in sorted_tokens] == ["A", "D", "C", "B"]
+
+
+def test_wait_commands_parse() -> None:
+    parser = build_parser()
+    assert parser.parse_args(["wait-window", "Notepad", "--timeout", "1"]).command == "wait-window"
+    assert parser.parse_args(["wait-text", "Done", "--timeout", "1"]).command == "wait-text"
+    assert parser.parse_args(["wait-token", "OK", "--timeout", "1"]).command == "wait-token"

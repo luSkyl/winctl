@@ -9,7 +9,7 @@ from typing import Any
 from . import __version__
 from . import clipboard as clipboard_ctl
 from . import input as input_ctl
-from . import logs, ocr, safety, screen, windows
+from . import logs, ocr, safety, screen, tokens, windows
 from .inspect import inspect_active_window
 from .jsonutil import error, ok, print_json
 from .paths import resolve_output_path, runs_dir
@@ -97,6 +97,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     inspect = subparsers.add_parser("inspect", help="Inspect active window UI Automation tree")
     inspect.add_argument("--max-depth", type=int, default=3)
+
+    tokenize = subparsers.add_parser("tokenize", help="Capture screen and emit clickable UI tokens")
+    tokenize.add_argument("--output", default=None, help="Token JSON output path, defaults to runs/tokens.json")
+    tokenize.add_argument("--no-uia", action="store_true", help="Skip UI Automation tokens")
+    tokenize.add_argument("--no-ocr", action="store_true", help="Skip OCR tokens")
+
+    click_token = subparsers.add_parser("click-token", help="Click a token from the latest tokenize result")
+    click_token.add_argument("token_id", type=int)
+    click_token.add_argument("--tokens-path", default=None)
+    click_token.add_argument("--button", choices=["left", "right", "middle"], default="left")
+    add_action_options(click_token)
+
+    wait_window = subparsers.add_parser("wait-window", help="Wait for a visible window title")
+    wait_window.add_argument("title")
+    wait_window.add_argument("--timeout", type=float, default=10.0)
+    wait_window.add_argument("--poll-interval", type=float, default=0.25)
+    wait_window.add_argument("--exact", action="store_true")
+
+    wait_text = subparsers.add_parser("wait-text", help="Wait for OCR text to appear")
+    wait_text.add_argument("text")
+    wait_text.add_argument("--timeout", type=float, default=10.0)
+    wait_text.add_argument("--poll-interval", type=float, default=0.5)
+    wait_text.add_argument("--case-sensitive", action="store_true")
+
+    wait_token = subparsers.add_parser("wait-token", help="Wait for a token text/name to appear")
+    wait_token.add_argument("text")
+    wait_token.add_argument("--timeout", type=float, default=10.0)
+    wait_token.add_argument("--poll-interval", type=float, default=0.5)
+    wait_token.add_argument("--case-sensitive", action="store_true")
 
     return parser
 
@@ -253,6 +282,45 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if command == "wait":
         time.sleep(max(0, args.seconds))
         return ok(waited_seconds=args.seconds), 0
+
+    if command == "tokenize":
+        output_path = Path(args.output).expanduser() if args.output else None
+        data = tokens.tokenize(output_path=output_path, include_uia=not args.no_uia, include_ocr=not args.no_ocr)
+        return ok(tokenize=data, tokens_path=str(output_path or tokens.default_tokens_path())), 0
+
+    if command == "click-token":
+        tokens_path = Path(args.tokens_path).expanduser() if args.tokens_path else None
+        token_data = tokens.load_tokens(tokens_path)
+        token = tokens.find_token_by_id(args.token_id, token_data)
+        if token is None:
+            return error("Token not found", token_id=args.token_id, tokens_path=str(tokens_path or tokens.default_tokens_path())), 2
+        try:
+            center = tokens.validate_clickable_token(token)
+        except ValueError as exc:
+            return error(str(exc), token=token), 2
+        action_args = {"token_id": args.token_id, "x": center["x"], "y": center["y"], "button": args.button, "tokens_path": str(tokens_path or tokens.default_tokens_path())}
+        if args.dry_run:
+            return ok(token=token, **safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.click(center["x"], center["y"], button=args.button)
+        safety.throttle(args.delay)
+        payload = ok(token=token, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "wait-window":
+        info = windows.wait_for_window(args.title, timeout=args.timeout, exact=args.exact, poll_interval=args.poll_interval)
+        if info is None:
+            return ok(query=args.title, match=None, timeout=args.timeout), 0
+        return ok(query=args.title, match=info.as_dict(), timeout=args.timeout), 0
+
+    if command == "wait-text":
+        data = tokens.wait_for_text(args.text, timeout=args.timeout, poll_interval=args.poll_interval, case_sensitive=args.case_sensitive)
+        return ok(**data, timeout=args.timeout), 0
+
+    if command == "wait-token":
+        data = tokens.wait_for_token(args.text, timeout=args.timeout, poll_interval=args.poll_interval, case_sensitive=args.case_sensitive)
+        return ok(**data, timeout=args.timeout), 0
 
     if command == "ocr":
         path = Path(args.image).expanduser() if args.image else None
