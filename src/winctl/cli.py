@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from . import clipboard as clipboard_ctl
+from . import input as input_ctl
+from . import logs, ocr, safety, screen, windows
+from .inspect import inspect_active_window
+from .jsonutil import error, ok, print_json
+from .paths import resolve_output_path, runs_dir
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="winctl", description="Windows DesktopCtl-like CLI")
+    parser.add_argument("--version", action="version", version=f"winctl {__version__}")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    observe = subparsers.add_parser("observe", help="Capture screen and return context JSON")
+    observe.add_argument("--output", "-o", default=None, help="Screenshot output path")
+    observe.add_argument("--after", action="store_true", help="Accepted for symmetry; no-op for observe")
+
+    screenshot = subparsers.add_parser("screenshot", help="Capture screenshot")
+    screenshot.add_argument("output", nargs="?", default=None, help="Screenshot output path")
+
+    subparsers.add_parser("screen", help="Return virtual screen information")
+    subparsers.add_parser("active-window", help="Return current active window")
+
+    windows_parser = subparsers.add_parser("windows", help="List visible windows")
+    windows_parser.add_argument("--include-empty-titles", action="store_true")
+
+    focus = subparsers.add_parser("focus", help="Focus a visible window by title")
+    focus.add_argument("--title", required=True)
+    focus.add_argument("--exact", action="store_true")
+    focus.add_argument("--dry-run", action="store_true")
+
+    launch = subparsers.add_parser("launch", help="Launch an app or command")
+    launch.add_argument("launch_command", nargs="+")
+    launch.add_argument("--dry-run", action="store_true")
+    launch.add_argument("--wait-title", default=None, help="Wait for a window title after launch")
+    launch.add_argument("--focus", action="store_true", help="Focus the waited window")
+    launch.add_argument("--timeout", type=float, default=10.0)
+
+    click = subparsers.add_parser("click", help="Click screen coordinates")
+    click.add_argument("x", type=int)
+    click.add_argument("y", type=int)
+    click.add_argument("--button", choices=["left", "right", "middle"], default="left")
+    click.add_argument("--clicks", type=int, default=1)
+    add_action_options(click)
+
+    move = subparsers.add_parser("move", help="Move mouse cursor")
+    move.add_argument("x", type=int)
+    move.add_argument("y", type=int)
+    add_action_options(move)
+
+    type_parser = subparsers.add_parser("type", help="Type short text using keyboard input")
+    type_parser.add_argument("text")
+    type_parser.add_argument("--interval", type=float, default=0.0)
+    add_action_options(type_parser)
+
+    paste = subparsers.add_parser("paste", help="Paste text through clipboard")
+    paste.add_argument("text")
+    add_action_options(paste)
+
+    hotkey = subparsers.add_parser("hotkey", help="Press a key combination")
+    hotkey.add_argument("keys", nargs="+")
+    add_action_options(hotkey)
+
+    key = subparsers.add_parser("key", help="Press a single key")
+    key.add_argument("key")
+    add_action_options(key)
+
+    scroll = subparsers.add_parser("scroll", help="Scroll mouse wheel")
+    scroll.add_argument("amount", type=int)
+    add_action_options(scroll)
+
+    wait = subparsers.add_parser("wait", help="Sleep for a number of seconds")
+    wait.add_argument("seconds", type=float)
+
+    ocr_parser = subparsers.add_parser("ocr", help="OCR current screen or image")
+    ocr_parser.add_argument("--image", default=None)
+
+    find_text = subparsers.add_parser("find-text", help="Find text with OCR")
+    find_text.add_argument("text")
+    find_text.add_argument("--image", default=None)
+    find_text.add_argument("--case-sensitive", action="store_true")
+
+    click_text = subparsers.add_parser("click-text", help="OCR and click first matching text")
+    click_text.add_argument("text")
+    click_text.add_argument("--image", default=None)
+    click_text.add_argument("--case-sensitive", action="store_true")
+    add_action_options(click_text)
+
+    inspect = subparsers.add_parser("inspect", help="Inspect active window UI Automation tree")
+    inspect.add_argument("--max-depth", type=int, default=3)
+
+    return parser
+
+
+def add_action_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--after", action="store_true", help="Capture runs/after.bmp after action")
+    parser.add_argument("--delay", type=float, default=safety.DEFAULT_DELAY_SECONDS)
+    parser.add_argument("--expect-title", default=None, help="Abort unless active title contains this text")
+    parser.add_argument("--expect-process", default=None, help="Abort unless active process matches or contains this text")
+
+
+def maybe_after(enabled: bool) -> dict[str, Any] | None:
+    if not enabled:
+        return None
+    return screen.screenshot(runs_dir() / "after.bmp")
+
+
+def verify_expected_window(args: argparse.Namespace) -> dict[str, object] | None:
+    return safety.require_active_window(
+        expect_title=getattr(args, "expect_title", None),
+        expect_process=getattr(args, "expect_process", None),
+    )
+
+
+def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    command = args.command
+    if command == "observe":
+        output = resolve_output_path(args.output, "latest.bmp")
+        shot = screen.screenshot(output)
+        payload = ok(screenshot=shot, screen=screen.screen_info(), active_window=windows.active_window_json())
+        return payload, 0
+
+    if command == "screenshot":
+        output = resolve_output_path(args.output, "screenshot.bmp")
+        return ok(screenshot=screen.screenshot(output)), 0
+
+    if command == "screen":
+        return ok(screen=screen.screen_info(), cursor={"x": input_ctl.cursor_position()[0], "y": input_ctl.cursor_position()[1]}), 0
+
+    if command == "active-window":
+        return ok(active_window=windows.active_window_json()), 0
+
+    if command == "windows":
+        items = [item.as_dict() for item in windows.visible_windows(args.include_empty_titles)]
+        return ok(windows=items, count=len(items)), 0
+
+    if command == "focus":
+        action_args = {"title": args.title, "exact": args.exact}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        info = windows.focus_window(args.title, exact=args.exact)
+        if info is None:
+            return error("No matching visible window", **action_args), 2
+        safety.throttle()
+        payload = ok(focused=info.as_dict())
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "launch":
+        command_line = " ".join(args.launch_command).strip()
+        if not command_line:
+            return error("launch requires a command"), 2
+        action_args = {"command": command_line, "wait_title": args.wait_title, "focus": args.focus, "timeout": args.timeout}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload("launch", action_args)), 0
+        pid = windows.launch(command_line)
+        waited = None
+        if args.wait_title:
+            waited = windows.wait_for_window(args.wait_title, timeout=args.timeout)
+            if waited and args.focus:
+                waited = windows.focus_window(args.wait_title) or waited
+        payload = ok(pid=pid, command=command_line, waited_window=None if waited is None else waited.as_dict())
+        logs.log_action("launch", action_args, payload)
+        return payload, 0
+
+    if command == "click":
+        action_args = {"x": args.x, "y": args.y, "button": args.button, "clicks": args.clicks}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.click(args.x, args.y, button=args.button, clicks=args.clicks)
+        safety.throttle(args.delay)
+        payload = ok(cursor={"x": args.x, "y": args.y}, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "move":
+        action_args = {"x": args.x, "y": args.y}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.move(args.x, args.y)
+        safety.throttle(args.delay)
+        payload = ok(cursor={"x": args.x, "y": args.y}, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "type":
+        action_args = {"text_length": len(args.text), "interval": args.interval}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.type_text(args.text, interval=args.interval)
+        safety.throttle(args.delay)
+        payload = ok(typed_chars=len(args.text), target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "paste":
+        action_args = {"text_length": len(args.text)}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        clipboard_ctl.paste_text(args.text)
+        safety.throttle(args.delay)
+        payload = ok(pasted_chars=len(args.text), target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "hotkey":
+        action_args = {"keys": args.keys}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.hotkey(args.keys)
+        safety.throttle(args.delay)
+        payload = ok(keys=args.keys, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "key":
+        action_args = {"key": args.key}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.press_key(args.key)
+        safety.throttle(args.delay)
+        payload = ok(key=args.key, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "scroll":
+        action_args = {"amount": args.amount}
+        if args.dry_run:
+            return ok(**safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.scroll(args.amount)
+        safety.throttle(args.delay)
+        payload = ok(amount=args.amount, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "wait":
+        time.sleep(max(0, args.seconds))
+        return ok(waited_seconds=args.seconds), 0
+
+    if command == "ocr":
+        path = Path(args.image).expanduser() if args.image else None
+        return ok(ocr=ocr.recognize(path)), 0
+
+    if command == "find-text":
+        path = Path(args.image).expanduser() if args.image else None
+        data = ocr.find_text(args.text, path, case_sensitive=args.case_sensitive)
+        return ok(**data, count=len(data["matches"])), 0
+
+    if command == "click-text":
+        path = Path(args.image).expanduser() if args.image else None
+        data = ocr.find_text(args.text, path, case_sensitive=args.case_sensitive)
+        matches = data["matches"]
+        if not matches:
+            return error("No matching text found", query=args.text, image_path=data["image_path"]), 2
+        first = matches[0]
+        center = first["center"]
+        action_args = {"text": args.text, "x": center["x"], "y": center["y"]}
+        if args.dry_run:
+            return ok(match=first, **safety.dry_run_payload(command, action_args)), 0
+        target_window = verify_expected_window(args)
+        input_ctl.click(center["x"], center["y"])
+        safety.throttle(args.delay)
+        payload = ok(match=first, target_window=target_window, after=maybe_after(args.after))
+        logs.log_action(command, action_args, payload)
+        return payload, 0
+
+    if command == "inspect":
+        return ok(inspect=inspect_active_window(max_depth=max(0, args.max_depth))), 0
+
+    return error(f"Unknown command: {command}"), 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        payload, exit_code = execute(args)
+    except Exception as exc:
+        payload, exit_code = error(str(exc), exception=type(exc).__name__), 1
+    return print_json(payload, exit_code)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

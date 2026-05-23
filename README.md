@@ -1,0 +1,145 @@
+# WinCtl
+
+WinCtl is a Windows desktop control CLI for AI agents.
+
+It gives terminal-based agents a small, auditable tool layer for observing and controlling a Windows desktop: screenshots, active windows, mouse, keyboard, clipboard, launch/focus, optional OCR, and optional UI Automation inspection.
+
+WinCtl is not an autonomous agent. It does not plan tasks. It only exposes desktop control primitives through JSON-first CLI commands.
+
+## Features
+
+- `observe`, `screenshot`, `screen`
+- `active-window`, `windows`, `focus`, `launch`
+- `click`, `move`, `type`, `paste`, `hotkey`, `key`, `scroll`, `wait`
+- `ocr`, `find-text`, `click-text` with optional Tesseract/Pillow dependencies
+- `inspect` with optional `pywinauto`
+- JSON output and action logging to `runs/actions.jsonl`
+- `--dry-run`, action delay, and optional `--after` screenshots
+
+## Install
+
+From PowerShell:
+
+```powershell
+cd E:\javaProject\winctl
+python -m pip install -e .
+```
+
+The package also works without installation from the project directory:
+
+```powershell
+cd E:\javaProject\winctl
+python -m winctl observe
+```
+
+Optional OCR support:
+
+```powershell
+python -m pip install -e .[ocr]
+```
+
+OCR also requires the Tesseract executable on `PATH`.
+
+Optional UI Automation inspection:
+
+```powershell
+python -m pip install -e .[inspect]
+```
+
+## Quick Start
+
+```powershell
+cd E:\javaProject\winctl
+python -m winctl observe
+python -m winctl active-window
+python -m winctl launch notepad --wait-title Notepad --focus
+python -m winctl paste "hello from agent" --expect-title Notepad --after
+python -m winctl observe
+```
+
+## Core Commands
+
+```powershell
+python -m winctl observe
+python -m winctl screenshot runs\manual.bmp
+python -m winctl screen
+python -m winctl active-window
+python -m winctl windows
+python -m winctl focus --title "Notepad"
+python -m winctl launch notepad --wait-title "Notepad" --focus
+```
+
+## Desktop Actions
+
+```powershell
+python -m winctl click 100 100 --after
+python -m winctl move 800 500
+python -m winctl type "hello"
+python -m winctl paste "long text"
+python -m winctl paste "safe text" --expect-title "Notepad"
+python -m winctl hotkey ctrl l
+python -m winctl key enter
+python -m winctl scroll -5
+```
+
+Every action outputs JSON. Actions append a line to `runs/actions.jsonl`.
+
+## OCR and Text Clicking
+
+```powershell
+python -m winctl ocr
+python -m winctl find-text "确定"
+python -m winctl click-text "确定" --after
+```
+
+If OCR dependencies are unavailable, the command fails with an installation hint while the rest of WinCtl continues to work.
+
+## UI Automation Inspect
+
+```powershell
+python -m winctl inspect --max-depth 3
+```
+
+This uses optional `pywinauto`. Some apps do not expose useful UI Automation trees; WinCtl reports that gracefully.
+
+## Safety Protocol
+
+- Observe before acting.
+- Prefer text/control selectors over coordinates when reliable.
+- Verify after each action.
+- Stop before destructive actions, payments, account changes, sending messages, deleting files, installing software, auth prompts, password entry, or 2FA.
+- Use `--dry-run` for risky commands.
+- Use `--expect-title` or `--expect-process` before typing, pasting, clicking, or hotkeys in a specific app.
+- Use a dedicated browser profile and low-privilege account for autonomous workflows.
+
+## Why This Exists
+
+Most browser automation tools stop at the web. Most GUI agents are full autonomous systems. WinCtl sits in the middle: a minimal, inspectable Windows control layer that an agent can call repeatedly while keeping planning and safety in the agent itself.
+
+## Notepad Smoke Test
+
+```powershell
+cd E:\javaProject\winctl
+python -m winctl launch notepad --wait-title "Notepad" --focus
+python -m winctl paste "WinCtl smoke test" --expect-title "Notepad"
+python -m winctl observe
+```
+
+Then inspect `runs\latest.bmp`.
+
+## Troubleshooting
+
+- If screenshots are blank, check Windows privacy/screen capture restrictions and try running from a normal interactive desktop session.
+- If clicks land in the wrong place, check display scaling and multi-monitor coordinates with `python -m winctl screen`.
+- If typing is unreliable in a target app, use `paste` instead of `type`.
+- If `focus` does not bring a window forward, click the window once manually or run WinCtl from the active desktop session.
+- If OCR fails, install Tesseract and ensure `tesseract.exe` is on `PATH`.
+
+## Project Layout
+
+```text
+src/winctl/       CLI, Windows API wrappers, input, screen, OCR, safety
+tests/            Parser and dry-run tests
+examples/         Smoke-test workflows
+runs/             Local screenshots and action logs (ignored)
+```

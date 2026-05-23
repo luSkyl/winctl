@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "winctl"
+version = "0.1.0"
+description = "Windows DesktopCtl-like CLI for screen observation and desktop actions."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "WinCtl" }]
+dependencies = []
+license = { file = "LICENSE" }
+keywords = ["windows", "desktop", "automation", "ai", "cli", "agent"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Topic :: Desktop Environment :: Window Managers",
+]
+
+[project.optional-dependencies]
+ocr = [
+  "pillow>=10",
+  "pytesseract>=0.3.10",
+]
+inspect = [
+  "pywinauto>=0.6.8",
+]
+dev = [
+  "pytest>=8",
+]
+
+[project.scripts]
+winctl = "winctl.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/luSkyl/winctl"
+Repository = "https://github.com/luSkyl/winctl"
+Issues = "https://github.com/luSkyl/winctl/issues"
+Changelog = "https://github.com/luSkyl/winctl/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+winctl = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
