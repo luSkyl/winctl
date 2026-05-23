@@ -21,21 +21,39 @@ def latest_screenshot_path() -> Path:
     return runs_dir() / "latest.bmp"
 
 
-def require_active_window(expect_title: str | None = None, expect_process: str | None = None) -> dict[str, object] | None:
-    if not expect_title and not expect_process:
-        return None
+def check_active_window(expect_title: str | None = None, expect_process: str | None = None) -> dict[str, object]:
     from . import windows
 
     info = windows.active_window()
+    checked_window = None if info is None else info.as_dict()
+    guard = {
+        "expect_title": expect_title,
+        "expect_process": expect_process,
+        "checked_window": checked_window,
+        "passed": False,
+    }
     if info is None:
-        raise RuntimeError("No active window; expected window guard cannot be verified")
+        guard["error"] = "No active window; expected window guard cannot be verified"
+        return guard
 
     if expect_title and expect_title.casefold() not in info.title.casefold():
-        raise RuntimeError(f"Active window title mismatch: expected contains {expect_title!r}, got {info.title!r}")
+        guard["error"] = f"Active window title mismatch: expected contains {expect_title!r}, got {info.title!r}"
+        return guard
     if expect_process:
         actual = info.process_name or ""
         expected = expect_process.casefold()
         actual_folded = actual.casefold()
         if expected != actual_folded and expected not in actual_folded:
-            raise RuntimeError(f"Active window process mismatch: expected {expect_process!r}, got {actual!r}")
-    return info.as_dict()
+            guard["error"] = f"Active window process mismatch: expected {expect_process!r}, got {actual!r}"
+            return guard
+    guard["passed"] = True
+    return guard
+
+
+def require_active_window(expect_title: str | None = None, expect_process: str | None = None) -> dict[str, object] | None:
+    if not expect_title and not expect_process:
+        return None
+    guard = check_active_window(expect_title, expect_process)
+    if not guard.get("passed"):
+        raise RuntimeError(str(guard.get("error") or "Active window guard failed"))
+    return guard.get("checked_window") if isinstance(guard.get("checked_window"), dict) else None

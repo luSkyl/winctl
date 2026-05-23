@@ -14,6 +14,7 @@ WinCtl is not an autonomous agent. It does not plan tasks. It only exposes deskt
 - `ocr`, `find-text`, `click-text` with optional Tesseract/Pillow dependencies
 - `inspect` with optional `pywinauto`
 - `tokenize`, `click-token`, `wait-window`, `wait-text`, `wait-token`
+- Token queries with `tokens` and `click-token --text` / `--source` / `--type`
 - JSON output and action logging to `runs/actions.jsonl`
 - `--dry-run`, action delay, and optional `--after` screenshots
 
@@ -109,6 +110,25 @@ python -m winctl wait-token "OK" --timeout 10
 python -m winctl wait-text "Done" --timeout 10
 ```
 
+## Token Query Workflow
+
+Token queries are the recommended way for agents to operate UI elements without depending on unstable IDs or raw coordinates.
+
+```powershell
+python -m winctl observe
+python -m winctl tokenize --compact --active-window-only
+python -m winctl tokens --compact --clickable
+python -m winctl click-token --text "OK" --dry-run
+python -m winctl click-token --source uia --type button --text "OK" --expect-title "Target App" --after
+python -m winctl observe
+```
+
+If a query matches multiple candidates, WinCtl returns a JSON error with candidates. Add filters or pass `--first` to explicitly select the first match.
+
+```powershell
+python -m winctl click-token --text "OK" --first --dry-run
+```
+
 ## OCR and Text Clicking
 
 ```powershell
@@ -136,6 +156,7 @@ This uses optional `pywinauto`. Some apps do not expose useful UI Automation tre
 - Stop before destructive actions, payments, account changes, sending messages, deleting files, installing software, auth prompts, password entry, or 2FA.
 - Use `--dry-run` for risky commands.
 - Use `--expect-title` or `--expect-process` before typing, pasting, clicking, or hotkeys in a specific app.
+- Review the guard audit in action results and `runs/actions.jsonl`.
 - Use a dedicated browser profile and low-privilege account for autonomous workflows.
 
 ## Why This Exists
@@ -167,5 +188,6 @@ Then inspect `runs\latest.bmp`.
 src/winctl/       CLI, Windows API wrappers, input, screen, OCR, safety
 tests/            Parser and dry-run tests
 examples/         Smoke-test workflows
+docs/             Token schema and agent policy
 runs/             Local screenshots and action logs (ignored)
 ```

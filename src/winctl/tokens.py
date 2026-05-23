@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import time
@@ -10,6 +10,7 @@ from . import ocr, screen, windows
 from .inspect import inspect_active_window
 from .jsonutil import now_iso, to_jsonable
 from .paths import runs_dir
+from .winapi import Rect
 
 SOURCE_ORDER = {"active_window": 0, "uia": 1, "ocr": 2}
 CLICKABLE_TYPES = {
@@ -27,6 +28,7 @@ CLICKABLE_TYPES = {
     "tabitem",
     "treeitem",
 }
+COMPACT_FIELDS = ("id", "source", "type", "text", "name", "center", "clickable")
 
 
 @dataclass(frozen=True)
@@ -77,11 +79,18 @@ def save_tokens(payload: dict[str, object], path: Path | None = None) -> Path:
     return target
 
 
-def tokenize(output_path: Path | None = None, include_uia: bool = True, include_ocr: bool = True) -> dict[str, object]:
+def tokenize(
+    output_path: Path | None = None,
+    include_uia: bool = True,
+    include_ocr: bool = True,
+    compact: bool = False,
+    active_window_only: bool = False,
+) -> dict[str, object]:
     started = time.monotonic()
-    screenshot_path = runs_dir() / "tokenize.bmp"
-    shot = screen.screenshot(screenshot_path)
     active_window = windows.active_window_json()
+    capture_rect = _rect_from_window(active_window) if active_window_only else None
+    screenshot_path = runs_dir() / "tokenize.bmp"
+    shot = screen.screenshot(screenshot_path, rect=capture_rect)
     diagnostics: list[dict[str, object]] = []
 
     raw_tokens: list[dict[str, object]] = []
@@ -89,31 +98,101 @@ def tokenize(output_path: Path | None = None, include_uia: bool = True, include_
         raw_tokens.append(_active_window_token(active_window))
 
     if include_uia:
-        uia_tokens, uia_diagnostic = _uia_tokens()
+        uia_tokens, uia_diagnostic = _uia_tokens(active_window_only=active_window_only)
         raw_tokens.extend(uia_tokens)
         if uia_diagnostic:
             diagnostics.append(uia_diagnostic)
 
     if include_ocr:
-        ocr_tokens, ocr_diagnostic = _ocr_tokens(screenshot_path)
+        offset = {"x": capture_rect.left, "y": capture_rect.top} if capture_rect else {"x": 0, "y": 0}
+        ocr_tokens, ocr_diagnostic = _ocr_tokens(screenshot_path, offset=offset)
         raw_tokens.extend(ocr_tokens)
         if ocr_diagnostic:
             diagnostics.append(ocr_diagnostic)
 
     sorted_tokens = _sort_tokens(raw_tokens)
-    tokens = [Token(id=index + 1, **token).as_dict() for index, token in enumerate(sorted_tokens)]
+    full_tokens = [Token(id=index + 1, **token).as_dict() for index, token in enumerate(sorted_tokens)]
+    output_tokens = compact_tokens(full_tokens) if compact else full_tokens
     payload: dict[str, object] = {
         "generated_at": now_iso(),
         "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "compact": compact,
+        "active_window_only": active_window_only,
         "screen": screen.screen_info(),
         "active_window": active_window,
         "screenshot": shot,
-        "tokens": tokens,
-        "count": len(tokens),
+        "tokens": output_tokens,
+        "count": len(output_tokens),
         "diagnostics": diagnostics,
     }
-    save_tokens(payload, output_path)
+    save_tokens({**payload, "tokens": full_tokens, "compact": False}, output_path)
     return payload
+
+
+def compact_tokens(token_items: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [{field: token.get(field) for field in COMPACT_FIELDS} for token in token_items]
+
+
+def compact_payload(payload: dict[str, object]) -> dict[str, object]:
+    token_items = [token for token in payload.get("tokens", []) if isinstance(token, dict)]
+    return {**payload, "compact": True, "tokens": compact_tokens(token_items), "count": len(token_items)}
+
+
+def filter_tokens(
+    token_data: dict[str, object],
+    clickable: bool = False,
+    source: str | None = None,
+    token_type: str | None = None,
+    text: str | None = None,
+    name: str | None = None,
+    case_sensitive: bool = False,
+) -> list[dict[str, object]]:
+    results: list[dict[str, object]] = []
+    for token in token_data.get("tokens", []):
+        if not isinstance(token, dict):
+            continue
+        if clickable and not token.get("clickable"):
+            continue
+        if source and str(token.get("source", "")).casefold() != source.casefold():
+            continue
+        if token_type and str(token.get("type", "")).casefold() != token_type.casefold():
+            continue
+        if text and not _field_contains(token.get("text"), text, case_sensitive):
+            continue
+        if name and not _field_contains(token.get("name"), name, case_sensitive):
+            continue
+        results.append(token)
+    return results
+
+
+def select_token(
+    token_data: dict[str, object],
+    token_id: int | None = None,
+    text: str | None = None,
+    name: str | None = None,
+    source: str | None = None,
+    token_type: str | None = None,
+    clickable: bool = False,
+    first: bool = False,
+    case_sensitive: bool = False,
+) -> tuple[dict[str, object] | None, list[dict[str, object]], str | None]:
+    if token_id is not None:
+        token = find_token_by_id(token_id, token_data)
+        return token, [] if token is None else [token], None if token else "not_found"
+    candidates = filter_tokens(
+        token_data,
+        clickable=clickable,
+        source=source,
+        token_type=token_type,
+        text=text,
+        name=name,
+        case_sensitive=case_sensitive,
+    )
+    if not candidates:
+        return None, [], "not_found"
+    if len(candidates) > 1 and not first:
+        return None, candidates, "ambiguous"
+    return candidates[0], candidates, None
 
 
 def find_token_by_id(token_id: int, token_data: dict[str, object]) -> dict[str, object] | None:
@@ -124,18 +203,7 @@ def find_token_by_id(token_id: int, token_data: dict[str, object]) -> dict[str, 
 
 
 def find_tokens_by_text(token_data: dict[str, object], text: str, case_sensitive: bool = False) -> list[dict[str, object]]:
-    needle = text if case_sensitive else text.casefold()
-    matches: list[dict[str, object]] = []
-    for token in token_data.get("tokens", []):
-        if not isinstance(token, dict):
-            continue
-        haystacks = [str(value) for value in (token.get("text"), token.get("name")) if value]
-        for haystack in haystacks:
-            compare = haystack if case_sensitive else haystack.casefold()
-            if needle in compare:
-                matches.append(token)
-                break
-    return matches
+    return filter_tokens(token_data, text=text, case_sensitive=case_sensitive)
 
 
 def validate_clickable_token(token: dict[str, object]) -> dict[str, int]:
@@ -163,13 +231,11 @@ def wait_for_token(text: str, timeout: float = 10.0, poll_interval: float = 0.5,
 
 def wait_for_text(text: str, timeout: float = 10.0, poll_interval: float = 0.5, case_sensitive: bool = False) -> dict[str, object]:
     deadline = time.monotonic() + max(0.0, timeout)
-    last_error: str | None = None
     while True:
         try:
             data = ocr.find_text(text, case_sensitive=case_sensitive)
         except Exception as exc:
-            last_error = str(exc)
-            return {"query": text, "match": None, "matches": [], "error": last_error}
+            return {"query": text, "match": None, "matches": [], "error": str(exc)}
         matches = data.get("matches", [])
         if matches:
             return {"query": text, "match": matches[0], "matches": matches, "ocr": data}
@@ -198,7 +264,7 @@ def _active_window_token(active_window: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _uia_tokens() -> tuple[list[dict[str, object]], dict[str, object] | None]:
+def _uia_tokens(active_window_only: bool = False) -> tuple[list[dict[str, object]], dict[str, object] | None]:
     data = inspect_active_window(max_depth=5)
     if not data.get("available"):
         return [], {"source": "uia", "available": False, "error": data.get("error"), "details": data.get("details")}
@@ -207,12 +273,12 @@ def _uia_tokens() -> tuple[list[dict[str, object]], dict[str, object] | None]:
     tree = data.get("tree")
     if not isinstance(tree, dict):
         return [], {"source": "uia", "available": True, "error": "No UIA tree returned"}
-    tokens: list[dict[str, object]] = []
-    _collect_uia_tokens(tree, tokens)
-    return tokens, {"source": "uia", "available": True, "count": len(tokens)}
+    token_items: list[dict[str, object]] = []
+    _collect_uia_tokens(tree, token_items)
+    return token_items, {"source": "uia", "available": True, "active_window_only": active_window_only, "count": len(token_items)}
 
 
-def _collect_uia_tokens(node: dict[str, object], tokens: list[dict[str, object]]) -> None:
+def _collect_uia_tokens(node: dict[str, object], token_items: list[dict[str, object]]) -> None:
     rect = _normalize_rect(node.get("rect"))
     name = _clean_text(node.get("name"))
     control_type = _clean_text(node.get("control_type")) or "control"
@@ -220,7 +286,7 @@ def _collect_uia_tokens(node: dict[str, object], tokens: list[dict[str, object]]
     class_name = _clean_text(node.get("class_name"))
     text = name or automation_id or class_name
     if rect and (text or _is_clickable_control(control_type)):
-        tokens.append(
+        token_items.append(
             {
                 "type": control_type,
                 "text": text,
@@ -235,15 +301,17 @@ def _collect_uia_tokens(node: dict[str, object], tokens: list[dict[str, object]]
         )
     for child in node.get("children", []) or []:
         if isinstance(child, dict):
-            _collect_uia_tokens(child, tokens)
+            _collect_uia_tokens(child, token_items)
 
 
-def _ocr_tokens(image_path: Path) -> tuple[list[dict[str, object]], dict[str, object] | None]:
+def _ocr_tokens(image_path: Path, offset: dict[str, int] | None = None) -> tuple[list[dict[str, object]], dict[str, object] | None]:
     try:
         data = ocr.recognize(image_path)
     except Exception as exc:
         return [], {"source": "ocr", "available": False, "error": str(exc)}
-    tokens: list[dict[str, object]] = []
+    dx = int((offset or {}).get("x", 0))
+    dy = int((offset or {}).get("y", 0))
+    token_items: list[dict[str, object]] = []
     for item in data.get("items", []):
         if not isinstance(item, dict):
             continue
@@ -251,7 +319,8 @@ def _ocr_tokens(image_path: Path) -> tuple[list[dict[str, object]], dict[str, ob
         text = _clean_text(item.get("text"))
         if not rect or not text:
             continue
-        tokens.append(
+        rect = _offset_rect(rect, dx, dy)
+        token_items.append(
             {
                 "type": "text",
                 "text": text,
@@ -264,11 +333,11 @@ def _ocr_tokens(image_path: Path) -> tuple[list[dict[str, object]], dict[str, ob
                 "metadata": {},
             }
         )
-    return tokens, {"source": "ocr", "available": True, "count": len(tokens), "image_path": data.get("image_path")}
+    return token_items, {"source": "ocr", "available": True, "count": len(token_items), "image_path": data.get("image_path"), "offset": {"x": dx, "y": dy}}
 
 
-def _sort_tokens(tokens: list[dict[str, object]]) -> list[dict[str, object]]:
-    return sorted(tokens, key=lambda token: (_source_rank(token), _rect_value(token, "top"), _rect_value(token, "left"), str(token.get("text") or token.get("name") or "")))
+def _sort_tokens(token_items: list[dict[str, object]]) -> list[dict[str, object]]:
+    return sorted(token_items, key=lambda token: (_source_rank(token), _rect_value(token, "top"), _rect_value(token, "left"), str(token.get("text") or token.get("name") or "")))
 
 
 def _source_rank(token: dict[str, object]) -> int:
@@ -308,6 +377,26 @@ def _normalize_rect(rect: object) -> dict[str, int] | None:
     return {"left": left, "top": top, "right": right, "bottom": bottom, "width": width, "height": height}
 
 
+def _rect_from_window(active_window: dict[str, object] | None) -> Rect | None:
+    if not active_window:
+        return None
+    rect = _normalize_rect(active_window.get("rect"))
+    if rect is None:
+        return None
+    return Rect(rect["left"], rect["top"], rect["right"], rect["bottom"])
+
+
+def _offset_rect(rect: dict[str, int], dx: int, dy: int) -> dict[str, int]:
+    return {
+        "left": rect["left"] + dx,
+        "top": rect["top"] + dy,
+        "right": rect["right"] + dx,
+        "bottom": rect["bottom"] + dy,
+        "width": rect["width"],
+        "height": rect["height"],
+    }
+
+
 def _center(rect: dict[str, int] | None) -> dict[str, int] | None:
     if rect is None:
         return None
@@ -319,6 +408,15 @@ def _clean_text(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _field_contains(value: object, query: str, case_sensitive: bool) -> bool:
+    if value is None:
+        return False
+    haystack = str(value)
+    if case_sensitive:
+        return query in haystack
+    return query.casefold() in haystack.casefold()
 
 
 def _is_clickable_control(control_type: str | None) -> bool:

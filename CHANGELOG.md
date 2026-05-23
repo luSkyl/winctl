@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0-alpha
+
+- Added `tokens` for listing and filtering saved tokens.
+- Added token query support to `click-token` with `--text`, `--name`, `--source`, `--type`, and `--first`.
+- Added compact token output for `tokenize` and `tokens`.
+- Added `tokenize --active-window-only` with absolute screen coordinates.
+- Added guard audit structures to action results and logs.
+- Added token schema and agent policy documentation.
+
 ## 0.2.0-alpha
 
 - Added `tokenize` with active-window, optional UIA, and optional OCR token sources.

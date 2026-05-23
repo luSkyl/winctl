@@ -108,3 +108,83 @@ def test_wait_commands_parse() -> None:
     assert parser.parse_args(["wait-window", "Notepad", "--timeout", "1"]).command == "wait-window"
     assert parser.parse_args(["wait-text", "Done", "--timeout", "1"]).command == "wait-text"
     assert parser.parse_args(["wait-token", "OK", "--timeout", "1"]).command == "wait-token"
+
+
+def test_tokens_filter_and_compact(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 1, "y": 2}, "clickable": True},
+                {"id": 2, "source": "ocr", "type": "text", "text": "Cancel", "name": "Cancel", "center": {"x": 3, "y": 4}, "clickable": True},
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["tokens", "--tokens-path", str(tokens_path), "--source", "uia", "--clickable", "--compact"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["count"] == 1
+    assert payload["tokens"][0] == {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 1, "y": 2}, "clickable": True}
+
+
+def test_click_token_query_matches_one(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 10, "y": 20}, "clickable": True},
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["click-token", "--tokens-path", str(tokens_path), "--text", "OK", "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["args"]["token_id"] == 1
+    assert payload["guard"]["passed"] is True
+
+
+def test_click_token_query_ambiguous_requires_first(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 10, "y": 20}, "clickable": True},
+                {"id": 2, "source": "ocr", "type": "text", "text": "OK", "name": "OK", "center": {"x": 30, "y": 40}, "clickable": True},
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["click-token", "--tokens-path", str(tokens_path), "--text", "OK", "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 2
+    assert "multiple candidates" in payload["error"]
+
+
+def test_click_token_query_first_selects_first(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 10, "y": 20}, "clickable": True},
+                {"id": 2, "source": "ocr", "type": "text", "text": "OK", "name": "OK", "center": {"x": 30, "y": 40}, "clickable": True},
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["click-token", "--tokens-path", str(tokens_path), "--text", "OK", "--first", "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["args"]["token_id"] == 1
+
+
+def test_tokenize_active_window_only_and_compact_parse() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["tokenize", "--active-window-only", "--compact", "--no-uia", "--no-ocr"])
+    assert args.active_window_only is True
+    assert args.compact is True
