@@ -15,6 +15,8 @@ WinCtl is not an autonomous agent. It does not plan tasks. It only exposes deskt
 - `inspect` with optional `pywinauto`
 - `tokenize`, `click-token`, `wait-window`, `wait-text`, `wait-token`
 - Token queries with `tokens` and `click-token --text` / `--source` / `--type`
+- Trace commands for reviewing and exporting action logs
+- Optional MCP server for agent integrations
 - JSON output and action logging to `runs/actions.jsonl`
 - `--dry-run`, action delay, and optional `--after` screenshots
 
@@ -146,6 +148,32 @@ python -m winctl inspect --max-depth 3
 ```
 
 This uses optional `pywinauto`. Some apps do not expose useful UI Automation trees; WinCtl reports that gracefully.
+
+## Trace
+
+Trace commands read `runs\actions.jsonl` and never perform desktop actions.
+
+```powershell
+python -m winctl trace list
+python -m winctl trace show --limit 5
+python -m winctl trace export --output runs\trace.json
+```
+
+## MCP Server
+
+Install optional MCP support:
+
+```powershell
+python -m pip install -e .[mcp]
+```
+
+Run the server:
+
+```powershell
+python -m winctl.mcp
+```
+
+If the MCP SDK is missing, WinCtl prints a concise installation hint instead of a stack trace.
 
 ## Safety Protocol
 

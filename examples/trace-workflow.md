@@ -1,0 +1,11 @@
+# Trace Workflow
+
+```powershell
+cd E:\javaProject\winctl
+python -m winctl trace list
+python -m winctl trace show --limit 5
+python -m winctl trace export --output runs\trace.json
+```
+
+Use trace output to review what an agent did and which guard/window/token it used.
+

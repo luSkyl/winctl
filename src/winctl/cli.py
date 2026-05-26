@@ -9,7 +9,7 @@ from typing import Any
 from . import __version__
 from . import clipboard as clipboard_ctl
 from . import input as input_ctl
-from . import logs, ocr, safety, screen, tokens, windows
+from . import logs, ocr, safety, screen, tokens, trace, windows
 from .inspect import inspect_active_window
 from .jsonutil import error, ok, print_json
 from .paths import resolve_output_path, runs_dir
@@ -143,6 +143,17 @@ def build_parser() -> argparse.ArgumentParser:
     wait_token.add_argument("--timeout", type=float, default=10.0)
     wait_token.add_argument("--poll-interval", type=float, default=0.5)
     wait_token.add_argument("--case-sensitive", action="store_true")
+
+    trace_parser = subparsers.add_parser("trace", help="Read action trace logs")
+    trace_subparsers = trace_parser.add_subparsers(dest="trace_command", required=True)
+    trace_list = trace_subparsers.add_parser("list", help="Summarize trace log")
+    trace_list.add_argument("--path", default=None)
+    trace_show = trace_subparsers.add_parser("show", help="Show recent trace entries")
+    trace_show.add_argument("--limit", type=int, default=20)
+    trace_show.add_argument("--path", default=None)
+    trace_export = trace_subparsers.add_parser("export", help="Export trace log as JSON")
+    trace_export.add_argument("--output", default=None)
+    trace_export.add_argument("--path", default=None)
 
     return parser
 
@@ -395,6 +406,17 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if command == "wait-token":
         data = tokens.wait_for_token(args.text, timeout=args.timeout, poll_interval=args.poll_interval, case_sensitive=args.case_sensitive)
         return ok(**data, timeout=args.timeout), 0
+
+    if command == "trace":
+        path = Path(args.path).expanduser() if getattr(args, "path", None) else None
+        if args.trace_command == "list":
+            return ok(trace=trace.list_trace(path)), 0
+        if args.trace_command == "show":
+            return ok(trace=trace.show_trace(limit=args.limit, path=path)), 0
+        if args.trace_command == "export":
+            output = Path(args.output).expanduser() if args.output else None
+            return ok(trace=trace.export_trace(output=output, path=path)), 0
+        return error(f"Unknown trace command: {args.trace_command}"), 2
 
     if command == "ocr":
         path = Path(args.image).expanduser() if args.image else None

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-alpha
+
+- Added trace commands for listing, showing, and exporting action logs.
+- Added MCP server entry point with graceful dependency errors.
+- Added MCP wrappers for observe, tokenize, tokens, click-token, text input, hotkeys, and waits.
+- Added MCP and trace documentation and examples.
+
 ## 0.3.0-alpha
 
 - Added `tokens` for listing and filtering saved tokens.

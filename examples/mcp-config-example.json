@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "winctl": {
+      "command": "python",
+      "args": ["-m", "winctl.mcp"],
+      "cwd": "E:\\javaProject\\winctl"
+    }
+  }
+}
+
