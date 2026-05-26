@@ -9,8 +9,8 @@ from typing import Any
 from . import __version__
 from . import clipboard as clipboard_ctl
 from . import input as input_ctl
-from . import logs, ocr, safety, screen, tokens, trace, windows
-from .inspect import inspect_active_window
+from . import background, logs, ocr, safety, screen, tokens, trace, windows
+from .inspect import inspect_active_window, inspect_window
 from .jsonutil import error, ok, print_json
 from .paths import resolve_output_path, runs_dir
 
@@ -23,6 +23,13 @@ def build_parser() -> argparse.ArgumentParser:
     observe = subparsers.add_parser("observe", help="Capture screen and return context JSON")
     observe.add_argument("--output", "-o", default=None, help="Screenshot output path")
     observe.add_argument("--after", action="store_true", help="Accepted for symmetry; no-op for observe")
+
+    observe_window = subparsers.add_parser("observe-window", help="Capture a specific window without focusing it")
+    observe_window.add_argument("--title", default=None)
+    observe_window.add_argument("--hwnd", type=int, default=None)
+    observe_window.add_argument("--exact", action="store_true")
+    observe_window.add_argument("--background", action="store_true", default=True)
+    observe_window.add_argument("--output", "-o", default=None)
 
     screenshot = subparsers.add_parser("screenshot", help="Capture screenshot")
     screenshot.add_argument("output", nargs="?", default=None, help="Screenshot output path")
@@ -37,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     focus.add_argument("--title", required=True)
     focus.add_argument("--exact", action="store_true")
     focus.add_argument("--dry-run", action="store_true")
+    focus.add_argument("--allow-foreground", action="store_true", help="Allow focusing a foreground window")
 
     launch = subparsers.add_parser("launch", help="Launch an app or command")
     launch.add_argument("launch_command", nargs="+")
@@ -44,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     launch.add_argument("--wait-title", default=None, help="Wait for a window title after launch")
     launch.add_argument("--focus", action="store_true", help="Focus the waited window")
     launch.add_argument("--timeout", type=float, default=10.0)
+    launch.add_argument("--allow-foreground", action="store_true", help="Allow --focus to foreground the launched window")
 
     click = subparsers.add_parser("click", help="Click screen coordinates")
     click.add_argument("x", type=int)
@@ -98,12 +107,22 @@ def build_parser() -> argparse.ArgumentParser:
     inspect = subparsers.add_parser("inspect", help="Inspect active window UI Automation tree")
     inspect.add_argument("--max-depth", type=int, default=3)
 
+    inspect_window_parser = subparsers.add_parser("inspect-window", help="Inspect a specific window UI Automation tree without focusing it")
+    inspect_window_parser.add_argument("--title", default=None)
+    inspect_window_parser.add_argument("--hwnd", type=int, default=None)
+    inspect_window_parser.add_argument("--exact", action="store_true")
+    inspect_window_parser.add_argument("--max-depth", type=int, default=3)
+
     tokenize = subparsers.add_parser("tokenize", help="Capture screen and emit clickable UI tokens")
     tokenize.add_argument("--output", default=None, help="Token JSON output path, defaults to runs/tokens.json")
     tokenize.add_argument("--no-uia", action="store_true", help="Skip UI Automation tokens")
     tokenize.add_argument("--no-ocr", action="store_true", help="Skip OCR tokens")
     tokenize.add_argument("--compact", action="store_true", help="Return compact token objects")
     tokenize.add_argument("--active-window-only", action="store_true", help="Capture/OCR only the active window")
+    tokenize.add_argument("--background", action="store_true", help="Tokenize a target window without focusing it")
+    tokenize.add_argument("--title", default=None, help="Target window title for background tokenization")
+    tokenize.add_argument("--hwnd", type=int, default=None, help="Target window handle for background tokenization")
+    tokenize.add_argument("--exact", action="store_true", help="Use exact title matching for --title")
     tokenize.add_argument("--dedupe", dest="dedupe", action="store_true", default=True, help="Deduplicate equivalent tokens; enabled by default")
     tokenize.add_argument("--no-dedupe", dest="dedupe", action="store_false", help="Keep raw duplicate tokens")
 
@@ -153,6 +172,20 @@ def build_parser() -> argparse.ArgumentParser:
     click_token.add_argument("--button", choices=["left", "right", "middle"], default="left")
     add_action_options(click_token)
 
+    invoke_token = subparsers.add_parser("invoke-token", help="Invoke a token through UI Automation without mouse input")
+    add_background_token_options(invoke_token)
+
+    set_token_text = subparsers.add_parser("set-token-text", help="Set token text through UI Automation ValuePattern")
+    add_background_token_options(set_token_text)
+    set_token_text.add_argument("value")
+
+    select_token = subparsers.add_parser("select-token", help="Select a token through UI Automation SelectionItemPattern")
+    add_background_token_options(select_token)
+
+    scroll_token = subparsers.add_parser("scroll-token", help="Scroll a token through UI Automation ScrollPattern")
+    add_background_token_options(scroll_token)
+    scroll_token.add_argument("--amount", type=int, default=0)
+
     wait_window = subparsers.add_parser("wait-window", help="Wait for a visible window title")
     wait_window.add_argument("title")
     wait_window.add_argument("--timeout", type=float, default=10.0)
@@ -193,6 +226,27 @@ def add_action_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--delay", type=float, default=safety.DEFAULT_DELAY_SECONDS)
     parser.add_argument("--expect-title", default=None, help="Abort unless active title contains this text")
     parser.add_argument("--expect-process", default=None, help="Abort unless active process matches or contains this text")
+    parser.add_argument("--allow-foreground", action="store_true", help="Allow foreground mouse/keyboard/focus action")
+
+
+def add_background_token_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("token_id", type=int, nargs="?")
+    parser.add_argument("--tokens-path", default=None)
+    parser.add_argument("--key", default=None)
+    parser.add_argument("--text", default=None)
+    parser.add_argument("--name", default=None)
+    parser.add_argument("--source", choices=["active_window", "uia", "ocr"], default=None)
+    parser.add_argument("--type", dest="token_type", default=None)
+    parser.add_argument("--first", action="store_true")
+    parser.add_argument("--case-sensitive", action="store_true")
+    parser.add_argument("--match", dest="match_mode", choices=tokens.MATCH_MODES, default="contains")
+    parser.add_argument("--min-confidence", type=float, default=None)
+    parser.add_argument("--sort", choices=tokens.TOKEN_SORTS, default="position")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--background-only", action="store_true", default=True)
+    parser.add_argument("--allow-foreground", action="store_true")
+    parser.add_argument("--expect-title", default=None)
+    parser.add_argument("--expect-process", default=None)
 
 
 def maybe_after(enabled: bool) -> dict[str, Any] | None:
@@ -222,12 +276,68 @@ def require_guard(args: argparse.Namespace) -> dict[str, object]:
     return guard
 
 
+def action_context(mode: str = "foreground", backend: str | None = None, background_supported: bool = False, requires_foreground: bool = True, allow_foreground: bool = False) -> dict[str, object]:
+    return {
+        "mode": mode,
+        "backend": backend or ("foreground" if mode == "foreground" else "uia"),
+        "background_supported": background_supported,
+        "requires_foreground": requires_foreground,
+        "allow_foreground": allow_foreground,
+    }
+
+
 def traced_ok(trace_command: str, **payload: Any) -> dict[str, Any]:
+    payload = {**action_context(), **payload}
     return ok(**logs.trace_context(trace_command), **payload)
 
 
 def traced_dry_run(trace_command: str, action_args: dict[str, object], **payload: Any) -> dict[str, Any]:
     return traced_ok(trace_command, **payload, **safety.dry_run_payload(trace_command, action_args))
+
+
+def traced_result(trace_command: str, payload: dict[str, object]) -> dict[str, object]:
+    return {**logs.trace_context(trace_command), **payload}
+
+
+def foreground_blocked(command: str, action_args: dict[str, object], backend: str, **payload: Any) -> dict[str, object]:
+    return traced_result(command, {**background.foreground_blocked_payload(command, action_args, backend), **payload})
+
+
+def target_window_for_token(token: dict[str, object]) -> dict[str, object] | None:
+    return background.target_window_for_token(token)
+
+
+def guard_for_window(args: argparse.Namespace, target_window: dict[str, object] | None) -> dict[str, object]:
+    return safety.check_window(
+        target_window,
+        expect_title=getattr(args, "expect_title", None),
+        expect_process=getattr(args, "expect_process", None),
+    )
+
+
+def has_expected_guard(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "expect_title", None) or getattr(args, "expect_process", None))
+
+
+def select_token_from_args(args: argparse.Namespace, clickable: bool = False) -> tuple[dict[str, object] | None, list[dict[str, object]], str | None, Path | None]:
+    tokens_path = Path(args.tokens_path).expanduser() if args.tokens_path else None
+    token_data = tokens.load_tokens(tokens_path)
+    token, candidates, selection_error = tokens.select_token(
+        token_data,
+        token_id=args.token_id,
+        key=args.key,
+        text=args.text,
+        name=args.name,
+        source=args.source,
+        token_type=args.token_type,
+        clickable=clickable,
+        first=args.first,
+        case_sensitive=args.case_sensitive,
+        match_mode=args.match_mode,
+        min_confidence=args.min_confidence,
+        sort=args.sort,
+    )
+    return token, candidates, selection_error, tokens_path
 
 
 def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
@@ -237,6 +347,14 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         shot = screen.screenshot(output)
         payload = ok(screenshot=shot, screen=screen.screen_info(), active_window=windows.active_window_json())
         return payload, 0
+
+    if command == "observe-window":
+        info = windows.resolve_window(hwnd=args.hwnd, title=args.title, exact=args.exact)
+        if info is None:
+            return error("No matching window", hwnd=args.hwnd, title=args.title), 2
+        output = resolve_output_path(args.output, "window.bmp")
+        shot = screen.screenshot(output, rect=info.rect)
+        return ok(window=info.as_dict(), screenshot=shot, mode="background", background=True, focused=False), 0
 
     if command == "screenshot":
         output = resolve_output_path(args.output, "screenshot.bmp")
@@ -254,13 +372,20 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
     if command == "focus":
         action_args = {"title": args.title, "exact": args.exact}
+        target = windows.find_window_by_title(args.title, exact=args.exact)
+        target_window = None if target is None else target.as_dict()
+        guard = safety.check_window(target_window, expect_title=args.title)
         if args.dry_run:
-            return traced_dry_run(command, action_args), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=target_window, backend="foreground.focus", allow_foreground=args.allow_foreground), 0
+        if not args.allow_foreground:
+            return foreground_blocked(command, action_args, "foreground.focus", guard=guard, target_window=target_window), 2
         info = windows.focus_window(args.title, exact=args.exact)
         if info is None:
             return error("No matching visible window", **action_args), 2
+        target_window = info.as_dict()
+        guard = safety.check_window(target_window, expect_title=args.title)
         safety.throttle()
-        payload = traced_ok(command, focused=info.as_dict())
+        payload = traced_ok(command, focused=target_window, guard=guard, target_window=target_window, backend="foreground.focus", allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
@@ -270,98 +395,128 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             return error("launch requires a command"), 2
         action_args = {"command": command_line, "wait_title": args.wait_title, "focus": args.focus, "timeout": args.timeout}
         if args.dry_run:
-            return traced_dry_run("launch", action_args), 0
+            return traced_dry_run("launch", action_args, backend="foreground.launch", requires_foreground=bool(args.focus), allow_foreground=args.allow_foreground), 0
+        if args.focus and not args.allow_foreground:
+            return foreground_blocked("launch", action_args, "foreground.focus"), 2
         pid = windows.launch(command_line)
         waited = None
         if args.wait_title:
             waited = windows.wait_for_window(args.wait_title, timeout=args.timeout)
             if waited and args.focus:
                 waited = windows.focus_window(args.wait_title) or waited
-        payload = traced_ok("launch", command=command_line, pid=pid, waited_window=None if waited is None else waited.as_dict())
+        payload = traced_ok("launch", command=command_line, pid=pid, waited_window=None if waited is None else waited.as_dict(), backend="foreground.launch", requires_foreground=bool(args.focus), allow_foreground=args.allow_foreground)
         logs.log_action("launch", action_args, payload)
         return payload, 0
 
     if command == "click":
         action_args = {"x": args.x, "y": args.y, "button": args.button, "clicks": args.clicks}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.click(args.x, args.y, button=args.button, clicks=args.clicks)
         safety.throttle(args.delay)
-        payload = traced_ok(command, cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "move":
         action_args = {"x": args.x, "y": args.y}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.move(args.x, args.y)
         safety.throttle(args.delay)
-        payload = traced_ok(command, cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "type":
         action_args = {"text_length": len(args.text), "interval": args.interval}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.type_text(args.text, interval=args.interval)
         safety.throttle(args.delay)
-        payload = traced_ok(command, typed_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, typed_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "paste":
         action_args = {"text_length": len(args.text)}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         clipboard_ctl.paste_text(args.text)
         safety.throttle(args.delay)
-        payload = traced_ok(command, pasted_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, pasted_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "hotkey":
         action_args = {"keys": args.keys}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.hotkey(args.keys)
         safety.throttle(args.delay)
-        payload = traced_ok(command, keys=args.keys, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, keys=args.keys, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "key":
         action_args = {"key": args.key}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.press_key(args.key)
         safety.throttle(args.delay)
-        payload = traced_ok(command, key=args.key, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, key=args.key, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "scroll":
         action_args = {"amount": args.amount}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.scroll(args.amount)
         safety.throttle(args.delay)
-        payload = traced_ok(command, amount=args.amount, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, amount=args.amount, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
 
@@ -378,6 +533,10 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             compact=args.compact,
             active_window_only=args.active_window_only,
             dedupe=args.dedupe,
+            background_mode=args.background,
+            title=args.title,
+            hwnd=args.hwnd,
+            exact=args.exact,
         )
         return ok(tokenize=data, tokens_path=str(output_path or tokens.default_tokens_path())), 0
 
@@ -471,15 +630,54 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "button": args.button,
             "tokens_path": str(tokens_path or tokens.default_tokens_path()),
         }
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, token=token, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, token=token, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, token=token, guard=guard, target_window=guard.get("checked_window"), after=None), 2
         guard = require_guard(args)
         input_ctl.click(center["x"], center["y"], button=args.button)
         safety.throttle(args.delay)
-        payload = traced_ok(command, token=token, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, token=token, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
+
+    if command in {"invoke-token", "set-token-text", "select-token", "scroll-token"}:
+        action = {"invoke-token": "invoke", "set-token-text": "set_value", "select-token": "select", "scroll-token": "scroll"}[command]
+        token, candidates, selection_error, tokens_path = select_token_from_args(args)
+        if selection_error == "ambiguous":
+            return error("Token query matched multiple candidates; pass --first or narrow the query", candidates=candidates, count=len(candidates), mode="background"), 2
+        if token is None:
+            return error("Token not found", token_id=args.token_id, key=args.key, text=args.text, name=args.name, source=args.source, type=args.token_type, tokens_path=str(tokens_path or tokens.default_tokens_path()), mode="background"), 2
+        target_window = target_window_for_token(token)
+        guard = guard_for_window(args, target_window)
+        if has_expected_guard(args) and not guard.get("passed"):
+            result = {
+                "ok": False,
+                "error": guard.get("error") or "Target window guard failed",
+                "action": action,
+                "mode": "background",
+                "backend": background.BACKGROUND_ACTION_BACKENDS.get(action, f"uia.{action}"),
+                "background_supported": bool(token.get("background_supported")),
+                "requires_foreground": bool(token.get("requires_foreground")),
+                "dry_run": args.dry_run,
+                "token": token,
+            }
+            payload = traced_result(command, {**result, "guard": guard, "target_window": target_window, "tokens_path": str(tokens_path or tokens.default_tokens_path()), "background_only": args.background_only, "allow_foreground": args.allow_foreground})
+            return payload, 2
+        result = background.background_action_payload(
+            action,
+            token,
+            dry_run=args.dry_run,
+            value=getattr(args, "value", None),
+            amount=getattr(args, "amount", None),
+        )
+        payload = traced_result(command, {**result, "guard": guard, "target_window": target_window, "tokens_path": str(tokens_path or tokens.default_tokens_path()), "background_only": args.background_only, "allow_foreground": args.allow_foreground})
+        if not args.dry_run and payload.get("ok"):
+            logs.log_action(command, {"token_id": token.get("id"), "key": token.get("key"), "action": action, "tokens_path": str(tokens_path or tokens.default_tokens_path())}, payload)
+        return payload, 0 if payload.get("ok") else 2
 
     if command == "wait-window":
         info = windows.wait_for_window(args.title, timeout=args.timeout, exact=args.exact, poll_interval=args.poll_interval)
@@ -526,15 +724,22 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         first = matches[0]
         center = first["center"]
         action_args = {"text": args.text, "x": center["x"], "y": center["y"]}
+        backend = background.FOREGROUND_BACKENDS.get(command, "foreground.action")
         if args.dry_run:
             guard = guard_for_args(args)
-            return traced_dry_run(command, action_args, match=first, guard=guard, target_window=guard.get("checked_window")), 0
+            return traced_dry_run(command, action_args, match=first, guard=guard, target_window=guard.get("checked_window"), backend=backend, allow_foreground=args.allow_foreground), 0
+        if not getattr(args, "allow_foreground", False):
+            guard = guard_for_args(args)
+            return foreground_blocked(command, action_args, backend, match=first, guard=guard, target_window=guard.get("checked_window")), 2
         guard = require_guard(args)
         input_ctl.click(center["x"], center["y"])
         safety.throttle(args.delay)
-        payload = traced_ok(command, match=first, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, match=first, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after), backend=backend, allow_foreground=args.allow_foreground)
         logs.log_action(command, action_args, payload)
         return payload, 0
+
+    if command == "inspect-window":
+        return ok(inspect=inspect_window(hwnd=args.hwnd, title=args.title, exact=args.exact, max_depth=max(0, args.max_depth)), mode="background", background=True), 0
 
     if command == "inspect":
         return ok(inspect=inspect_active_window(max_depth=max(0, args.max_depth))), 0

@@ -23,6 +23,10 @@ If the MCP SDK is not installed, WinCtl exits with a concise installation hint.
 - `tokens`
 - `resolve_token`
 - `click_token`
+- `scroll_token`
+- `select_token`
+- `set_token_text`
+- `invoke_token`
 - `paste_text`
 - `type_text`
 - `hotkey`
@@ -48,10 +52,10 @@ MCP token tools intentionally mirror the CLI query model:
 - `sort`
 - `compact`
 
-`click_token` also supports `expect_title`, `expect_process`, and `dry_run`.
+Action tools including `click_token`, `invoke_token`, `set_token_text`, `select_token`, and `scroll_token` support `expect_title`, `expect_process`, and `dry_run` where applicable.
 
 ## Safety Defaults
 
-Action tools default to safe behavior where possible. `click_token`, `paste_text`, `type_text`, and `hotkey` default to `dry_run=true`. Use `expect_title` or `expect_process` before non-dry-run actions.
+Action tools default to safe behavior where possible. Background token tools use UIA patterns. Foreground-capable tools such as `click_token`, `paste_text`, `type_text`, and `hotkey` default to `dry_run=true` and block real execution unless `allow_foreground=true`. Use `expect_title` or `expect_process` before non-dry-run actions.
 
 Action tool responses include `trace_id`, `session_id`, `guard`, and `target_window` so an agent can audit what it intended to do before continuing.

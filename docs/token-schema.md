@@ -21,6 +21,11 @@ WinCtl tokens represent screen elements that an agent may inspect, resolve, or c
   "visible": true,
   "bounds_valid": true,
   "score": 0.95,
+  "background_supported": true,
+  "requires_foreground": false,
+  "actions": ["invoke", "click"],
+  "patterns": ["InvokePattern"],
+  "backend": "uia",
   "metadata": {}
 }
 ```
@@ -42,6 +47,11 @@ WinCtl tokens represent screen elements that an agent may inspect, resolve, or c
 - `visible`: Whether the source reports or assumes the control is visible.
 - `bounds_valid`: Whether the token has positive width/height bounds.
 - `score`: Agent-facing reliability score from `0.0` through `1.0`.
+- `background_supported`: Whether at least one non-foreground backend action is available.
+- `requires_foreground`: Whether operating this token would require mouse/keyboard/focus fallback.
+- `actions`: Supported action names such as `invoke`, `set_value`, `select`, `scroll`, or `click`.
+- `patterns`: UI Automation patterns exposed by the control.
+- `backend`: Preferred backend such as `uia`, `foreground`, or `none`.
 - `metadata`: Source-specific details such as `hwnd`, `process_name`, `automation_id`, or `class_name`.
 
 ## Compact Token
@@ -58,7 +68,11 @@ Compact output keeps the fields most useful for agent decision-making:
   "name": "OK",
   "center": {"x": 140, "y": 220},
   "clickable": true,
-  "score": 0.95
+  "score": 0.95,
+  "background_supported": true,
+  "requires_foreground": false,
+  "actions": ["invoke", "click"],
+  "backend": "uia"
 }
 ```
 
@@ -77,3 +91,15 @@ Supported match modes are `contains`, `exact`, and `regex`.
 ## Coordinates
 
 All `rect` and `center` values are absolute screen coordinates, including in `--active-window-only` mode.
+
+
+## Background Capability
+
+Background-capable tokens expose UIA patterns. Background actions never move the mouse or focus a window.
+
+```powershell
+python -m winctl invoke-token --text "OK" --dry-run
+python -m winctl set-token-text --type edit "hello" --dry-run
+```
+
+When no matching pattern exists, WinCtl returns `requires_foreground: true`.

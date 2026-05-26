@@ -57,3 +57,32 @@ def require_active_window(expect_title: str | None = None, expect_process: str |
     if not guard.get("passed"):
         raise RuntimeError(str(guard.get("error") or "Active window guard failed"))
     return guard.get("checked_window") if isinstance(guard.get("checked_window"), dict) else None
+
+
+def check_window(checked_window: dict[str, object] | None, expect_title: str | None = None, expect_process: str | None = None, label: str = "Target window") -> dict[str, object]:
+    guard = {
+        "expect_title": expect_title,
+        "expect_process": expect_process,
+        "checked_window": checked_window,
+        "passed": False,
+    }
+    if checked_window is None:
+        if not expect_title and not expect_process:
+            guard["passed"] = True
+        else:
+            guard["error"] = f"No {label.casefold()} available; expected window guard cannot be verified"
+        return guard
+
+    title = str(checked_window.get("title") or "")
+    if expect_title and expect_title.casefold() not in title.casefold():
+        guard["error"] = f"{label} title mismatch: expected contains {expect_title!r}, got {title!r}"
+        return guard
+    if expect_process:
+        actual = str(checked_window.get("process_name") or "")
+        expected = expect_process.casefold()
+        actual_folded = actual.casefold()
+        if expected != actual_folded and expected not in actual_folded:
+            guard["error"] = f"{label} process mismatch: expected {expect_process!r}, got {actual!r}"
+            return guard
+    guard["passed"] = True
+    return guard

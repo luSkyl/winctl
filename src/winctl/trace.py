@@ -63,7 +63,8 @@ def export_trace(output: Path | None = None, path: Path | None = None) -> dict[s
 
 
 
-ACTION_COMMANDS = {"click", "move", "type", "paste", "hotkey", "key", "scroll", "click-token", "click-text"}
+ACTION_COMMANDS = {"click", "move", "type", "paste", "hotkey", "key", "scroll", "click-token", "click-text", "invoke-token", "set-token-text", "select-token", "scroll-token"}
+FOREGROUND_COMMANDS = {"click", "move", "type", "paste", "hotkey", "key", "scroll", "click-token", "click-text", "focus"}
 
 
 def doctor_trace(path: Path | None = None) -> dict[str, Any]:
@@ -77,6 +78,9 @@ def doctor_trace(path: Path | None = None) -> dict[str, Any]:
         "failed_guard": 0,
         "missing_after": 0,
         "missing_trace_id": 0,
+        "unauthorized_foreground": 0,
+        "requires_foreground": 0,
+        "missing_target_window": 0,
     }
     for index, entry in enumerate(entries, start=1):
         command = str(entry.get("command") or "unknown")
@@ -92,6 +96,11 @@ def doctor_trace(path: Path | None = None) -> dict[str, Any]:
         if isinstance(result, dict) and result.get("ok") is False:
             summary["failed_results"] += 1
             issues.append({"line": line, "command": command, "kind": "failed_result", "message": result.get("error")})
+        if isinstance(result, dict) and result.get("requires_foreground") is True:
+            summary["requires_foreground"] += 1
+        if command in FOREGROUND_COMMANDS and isinstance(result, dict) and result.get("mode") == "foreground" and result.get("allow_foreground") is not True and result.get("dry_run") is not True:
+            summary["unauthorized_foreground"] += 1
+            issues.append({"line": line, "command": command, "kind": "unauthorized_foreground", "message": "Foreground action was not explicitly allowed"})
         if command in ACTION_COMMANDS:
             guard = result.get("guard") if isinstance(result, dict) else None
             if not isinstance(guard, dict):
@@ -100,9 +109,12 @@ def doctor_trace(path: Path | None = None) -> dict[str, Any]:
             elif guard.get("passed") is not True:
                 summary["failed_guard"] += 1
                 issues.append({"line": line, "command": command, "kind": "failed_guard", "message": guard.get("error")})
-            if isinstance(result, dict) and not result.get("after"):
+            if isinstance(result, dict) and not result.get("target_window"):
+                summary["missing_target_window"] += 1
+                issues.append({"line": line, "command": command, "kind": "missing_target_window", "message": "Action result has no target_window"})
+            if isinstance(result, dict) and result.get("mode") == "foreground" and not result.get("after"):
                 summary["missing_after"] += 1
-                issues.append({"line": line, "command": command, "kind": "missing_after", "message": "Action did not include after verification screenshot"})
+                issues.append({"line": line, "command": command, "kind": "missing_after", "message": "Foreground action did not include after verification screenshot"})
     return {
         "path": str(path or action_log_path()),
         "ok": not issues,
@@ -120,6 +132,12 @@ def _doctor_recommendations(summary: dict[str, int]) -> list[str]:
         recommendations.append("Use --expect-title or --expect-process for action commands when targeting a specific window.")
     if summary.get("missing_after"):
         recommendations.append("Use --after on high-value actions to capture post-action evidence.")
+    if summary.get("unauthorized_foreground"):
+        recommendations.append("Pass --allow-foreground only when foreground mouse/keyboard/focus actions are explicitly acceptable.")
+    if summary.get("requires_foreground"):
+        recommendations.append("Prefer UIA/API background actions; only fall back to foreground with explicit approval.")
+    if summary.get("missing_target_window"):
+        recommendations.append("Include target_window for auditable action routing.")
     if summary.get("failed_results"):
         recommendations.append("Inspect failed action entries before replaying or continuing automation.")
     return recommendations

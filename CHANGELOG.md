@@ -1,4 +1,15 @@
-# Changelog
+﻿# Changelog
+
+## 0.6.0-alpha
+
+- Added background-first capability schema for tokens and action results.
+- Added window-scoped `observe-window`, `inspect-window`, and `tokenize --background --title/--hwnd`.
+- Added UIA-first background actions: `invoke-token`, `set-token-text`, `select-token`, and `scroll-token`.
+- Blocked foreground mouse/keyboard/focus actions by default unless `--allow-foreground` is explicit.
+- Updated MCP defaults to background-only/safe behavior and added background token tools.
+- Enhanced `trace doctor` to detect unauthorized foreground actions, missing target windows, and requires-foreground cases.
+- Hardened JSON stdout for UTF-8 Windows output and unusual UI text.
+- Added background-control docs, examples, and non-interactive tests.
 
 ## 0.5.0-alpha
 

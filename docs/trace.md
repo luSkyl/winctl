@@ -13,7 +13,7 @@ python -m winctl trace doctor
 
 Trace commands are read-only. They do not observe, click, type, or change the desktop.
 
-## v0.5 Trace Context
+## v0.6 Trace Context
 
 Action results and action log entries include:
 
@@ -22,6 +22,10 @@ Action results and action log entries include:
 - `request_id`: Optional future correlation field.
 - `tool`: Always `winctl`.
 - `source`: Command/tool source.
+- `mode`: `background` or `foreground`.
+- `backend`: Execution backend such as `uia.invoke` or `foreground.click`.
+- `requires_foreground`: Whether the attempted operation requires foreground fallback.
+- `allow_foreground`: Whether foreground execution was explicitly allowed.
 
 ## Doctor Checks
 
@@ -30,7 +34,10 @@ Action results and action log entries include:
 - Missing `trace_id`.
 - Failed action results.
 - Missing or failed `guard` audits.
-- Missing `--after` evidence for action commands.
+- Missing `--after` evidence for foreground action commands.
+- Unauthorized foreground execution.
+- Missing `target_window`.
+- `requires_foreground` fallback cases.
 - Invalid JSONL lines.
 
 It returns JSON with `summary`, `issues`, and `recommendations`.

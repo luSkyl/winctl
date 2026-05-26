@@ -125,6 +125,26 @@ def find_window_by_title(title: str, exact: bool = False) -> WindowInfo | None:
     return None
 
 
+def find_window_by_hwnd(hwnd: int) -> WindowInfo | None:
+    if hwnd <= 0:
+        return None
+    try:
+        info = info_for_hwnd(hwnd)
+    except OSError:
+        return None
+    if not info.visible or info.rect.width <= 0 or info.rect.height <= 0:
+        return None
+    return info
+
+
+def resolve_window(hwnd: int | None = None, title: str | None = None, exact: bool = False) -> WindowInfo | None:
+    if hwnd is not None:
+        return find_window_by_hwnd(hwnd)
+    if title:
+        return find_window_by_title(title, exact=exact)
+    return active_window()
+
+
 def focus_window(title: str, exact: bool = False) -> WindowInfo | None:
     info = find_window_by_title(title, exact=exact)
     if info is None:

@@ -126,7 +126,7 @@ def test_tokens_filter_and_compact(tmp_path) -> None:
     payload, exit_code = execute(args)
     assert exit_code == 0
     assert payload["count"] == 1
-    assert payload["tokens"][0] == {"id": 1, "key": None, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 1, "y": 2}, "clickable": True, "score": None}
+    assert payload["tokens"][0] == {"id": 1, "key": None, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 1, "y": 2}, "clickable": True, "score": None, "background_supported": None, "requires_foreground": None, "actions": None, "backend": None}
 
 
 def test_click_token_query_matches_one(tmp_path) -> None:
@@ -248,3 +248,130 @@ def test_resolve_token_returns_candidates_without_action(tmp_path) -> None:
     assert exit_code == 0
     assert payload["resolved"] is True
     assert payload["token"]["id"] == 1
+
+
+
+def test_background_token_capability_schema() -> None:
+    raw = {
+        "source": "uia",
+        "type": "button",
+        "text": "OK",
+        "name": "OK",
+        "rect": {"left": 0, "top": 0, "right": 20, "bottom": 20, "width": 20, "height": 20},
+        "confidence": 1.0,
+        "clickable": True,
+        "patterns": ["InvokePattern"],
+        "metadata": {"automation_id": "ok", "patterns": ["InvokePattern"], "window_hwnd": 123},
+    }
+    token = tokens._normalize_token(raw)
+    assert token is not None
+    assert token["background_supported"] is True
+    assert token["requires_foreground"] is False
+    assert "invoke" in token["actions"]
+    assert token["backend"] == "uia"
+
+
+def test_tokenize_background_options_parse() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["tokenize", "--background", "--compact", "--title", "Notepad", "--exact"])
+    assert args.background is True
+    assert args.title == "Notepad"
+    assert args.exact is True
+
+
+def test_invoke_token_dry_run_returns_background_payload(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {
+                    "id": 1,
+                    "key": "uia:ok",
+                    "source": "uia",
+                    "type": "button",
+                    "text": "OK",
+                    "name": "OK",
+                    "center": {"x": 10, "y": 20},
+                    "clickable": True,
+                    "patterns": ["InvokePattern"],
+                    "actions": ["invoke", "click"],
+                    "background_supported": True,
+                    "requires_foreground": False,
+                    "backend": "uia",
+                    "metadata": {"window_hwnd": 123},
+                }
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["invoke-token", "--tokens-path", str(tokens_path), "--text", "OK", "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["ok"] is True
+    assert payload["mode"] == "background"
+    assert payload["backend"] == "uia.invoke"
+    assert payload["trace_id"].startswith("tr_")
+    assert payload["guard"]["passed"] is True
+
+
+def test_invoke_token_requires_foreground_when_pattern_missing(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {"id": 1, "source": "ocr", "type": "text", "text": "OK", "name": "OK", "center": {"x": 10, "y": 20}, "clickable": True, "patterns": [], "metadata": {}}
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["invoke-token", "--tokens-path", str(tokens_path), "--text", "OK", "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 2
+    assert payload["requires_foreground"] is True
+    assert payload["background_supported"] is False
+
+
+def test_foreground_click_blocked_by_default() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["click", "10", "20"])
+    payload, exit_code = execute(args)
+    assert exit_code == 2
+    assert payload["ok"] is False
+    assert payload["requires_foreground"] is True
+    assert payload["allow_foreground"] is False
+
+
+def test_invoke_token_expect_title_checks_target_window(tmp_path, monkeypatch) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {
+                    "id": 1,
+                    "source": "uia",
+                    "type": "button",
+                    "text": "OK",
+                    "name": "OK",
+                    "patterns": ["InvokePattern"],
+                    "background_supported": True,
+                    "requires_foreground": False,
+                    "metadata": {"window_hwnd": 123},
+                }
+            ]
+        },
+        tokens_path,
+    )
+    monkeypatch.setattr(
+        "winctl.cli.target_window_for_token",
+        lambda _token: {"title": "Calculator", "process_name": "calc.exe"},
+    )
+    parser = build_parser()
+    args = parser.parse_args(["invoke-token", "--tokens-path", str(tokens_path), "--text", "OK", "--expect-title", "Notepad", "--dry-run"])
+    payload, exit_code = execute(args)
+    assert exit_code == 2
+    assert payload["ok"] is False
+    assert payload["guard"]["passed"] is False
+    assert payload["guard"]["checked_window"]["title"] == "Calculator"
+    assert payload["mode"] == "background"

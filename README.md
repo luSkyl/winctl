@@ -14,7 +14,8 @@ WinCtl is not an autonomous agent. It does not plan tasks. It only exposes deskt
 - `ocr`, `find-text`, `click-text` with optional Tesseract/Pillow dependencies
 - `inspect` with optional `pywinauto`
 - `tokenize`, `tokens`, `resolve-token`, `click-token`, `wait-window`, `wait-text`, `wait-token`
-- Stable token `key`, `signature`, `score`, dedupe, and query match modes
+- Stable token `key`, `signature`, `score`, dedupe, query match modes, and background capability fields
+- Background-first commands: `observe-window`, `inspect-window`, `invoke-token`, `set-token-text`, `select-token`, `scroll-token`
 - Token queries with `tokens` / `resolve-token` / `click-token --text` / `--source` / `--type`
 - Trace commands for reviewing, exporting, and doctoring action logs
 - Optional MCP server for agent integrations with safe dry-run defaults
@@ -80,31 +81,50 @@ python -m winctl launch notepad --wait-title "Notepad" --focus
 ## Desktop Actions
 
 ```powershell
-python -m winctl click 100 100 --after
-python -m winctl move 800 500
-python -m winctl type "hello"
-python -m winctl paste "long text"
-python -m winctl paste "safe text" --expect-title "Notepad"
-python -m winctl hotkey ctrl l
-python -m winctl key enter
-python -m winctl scroll -5
+python -m winctl click 100 100 --dry-run
+python -m winctl click 100 100 --allow-foreground --after
+python -m winctl move 800 500 --dry-run
+python -m winctl type "hello" --dry-run
+python -m winctl paste "safe text" --expect-title "Notepad" --dry-run
+python -m winctl hotkey ctrl l --dry-run
+python -m winctl key enter --dry-run
+python -m winctl scroll -5 --dry-run
 ```
 
-Every action outputs JSON. Actions append a line to `runs/actions.jsonl`.
+Every action outputs JSON. Real foreground actions are blocked unless `--allow-foreground` is explicit. Executed actions append a line to `runs/actions.jsonl`.
+
+
+## Background Mode
+
+WinCtl v0.6 is background-first: it prefers UI Automation and window-scoped observation over global mouse, keyboard, focus, or z-order changes.
+
+```powershell
+python -m winctl observe-window --title "Notepad" --background
+python -m winctl inspect-window --title "Notepad"
+python -m winctl tokenize --title "Notepad" --background --compact
+python -m winctl invoke-token --text "OK" --dry-run
+python -m winctl set-token-text --type edit "hello" --dry-run
+python -m winctl trace doctor
+```
+
+If a token cannot be controlled through UIA patterns, WinCtl returns `requires_foreground: true` instead of secretly moving the mouse. Real foreground actions such as `focus`, `click`, `move`, `type`, `paste`, `hotkey`, `key`, `scroll`, `click-token`, and `click-text` require explicit `--allow-foreground`.
+
+Background token actions with `--expect-title` or `--expect-process` guard the token's target window instead of the active foreground window.
 
 ## Token Workflow
 
 `tokenize` combines the active window, optional UI Automation data, and optional OCR data into a stable list of tokens. The latest result is saved to `runs\tokens.json`.
 
 ```powershell
-python -m winctl observe
-python -m winctl tokenize
-python -m winctl click-token 1 --dry-run
-python -m winctl click-token 1 --expect-title "Notepad" --after
+python -m winctl observe-window --title "Notepad" --background
+python -m winctl tokenize --title "Notepad" --background --compact
+python -m winctl resolve-token --text "OK" --match exact
+python -m winctl invoke-token --text "OK" --match exact --dry-run
+python -m winctl trace doctor
 python -m winctl observe
 ```
 
-Tokens include `id`, `key`, `signature`, `type`, `text`, `name`, `source`, `rect`, `center`, `confidence`, `clickable`, `enabled`, `visible`, `bounds_valid`, and `score`. When OCR or UIA dependencies are missing, `tokenize` still returns active-window tokens and includes diagnostics.
+Tokens include `id`, `key`, `signature`, `type`, `text`, `name`, `source`, `rect`, `center`, `confidence`, `clickable`, `enabled`, `visible`, `bounds_valid`, `score`, `background_supported`, `requires_foreground`, `actions`, `patterns`, and `backend`. When OCR or UIA dependencies are missing, `tokenize` still returns active-window tokens and includes diagnostics.
 
 Waiting commands are non-destructive and output JSON:
 
@@ -184,11 +204,11 @@ If the MCP SDK is missing, WinCtl prints a concise installation hint instead of 
 ## Safety Protocol
 
 - Observe before acting.
-- Prefer `tokenize`, `resolve-token`, and `click-token` over raw coordinates.
+- Prefer `observe-window`, `tokenize --background`, `resolve-token`, and UIA background actions over raw coordinates.
 - Prefer text/control selectors over coordinates when reliable.
 - Verify after each action.
 - Stop before destructive actions, payments, account changes, sending messages, deleting files, installing software, auth prompts, password entry, or 2FA.
-- Use `--dry-run` for risky commands.
+- Use `--dry-run` for risky commands; pass `--allow-foreground` only when mouse/keyboard/focus interference is acceptable.
 - Use `--expect-title` or `--expect-process` before typing, pasting, clicking, or hotkeys in a specific app.
 - Review `trace_id`, guard audit, and `trace doctor` output in action results and `runs/actions.jsonl`.
 - Use a dedicated browser profile and low-privilege account for autonomous workflows.
@@ -202,7 +222,7 @@ Most browser automation tools stop at the web. Most GUI agents are full autonomo
 ```powershell
 cd E:\javaProject\winctl
 python -m winctl launch notepad --wait-title "Notepad" --focus
-python -m winctl paste "WinCtl smoke test" --expect-title "Notepad"
+python -m winctl paste "WinCtl smoke test" --expect-title "Notepad" --allow-foreground
 python -m winctl observe
 ```
 

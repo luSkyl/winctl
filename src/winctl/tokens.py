@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import ocr, screen, windows
-from .inspect import inspect_active_window
+from . import background, ocr, screen, windows
+from .inspect import inspect_active_window, inspect_window
 from .jsonutil import now_iso, to_jsonable
 from .paths import runs_dir
 from .winapi import Rect
@@ -30,7 +30,7 @@ CLICKABLE_TYPES = {
     "tabitem",
     "treeitem",
 }
-COMPACT_FIELDS = ("id", "key", "source", "type", "text", "name", "center", "clickable", "score")
+COMPACT_FIELDS = ("id", "key", "source", "type", "text", "name", "center", "clickable", "score", "background_supported", "requires_foreground", "actions", "backend")
 MATCH_MODES = ("contains", "exact", "regex")
 TOKEN_SORTS = ("position", "score", "source")
 
@@ -52,6 +52,11 @@ class Token:
     visible: bool
     bounds_valid: bool
     score: float
+    background_supported: bool
+    requires_foreground: bool
+    actions: list[str]
+    patterns: list[str]
+    backend: str
     metadata: dict[str, object]
 
     def as_dict(self) -> dict[str, object]:
@@ -71,6 +76,11 @@ class Token:
             "visible": self.visible,
             "bounds_valid": self.bounds_valid,
             "score": self.score,
+            "background_supported": self.background_supported,
+            "requires_foreground": self.requires_foreground,
+            "actions": self.actions,
+            "patterns": self.patterns,
+            "backend": self.backend,
             "metadata": self.metadata,
         }
 
@@ -102,20 +112,30 @@ def tokenize(
     compact: bool = False,
     active_window_only: bool = False,
     dedupe: bool = True,
+    background_mode: bool = False,
+    title: str | None = None,
+    hwnd: int | None = None,
+    exact: bool = False,
 ) -> dict[str, object]:
     started = time.monotonic()
     active_window = windows.active_window_json()
-    capture_rect = _rect_from_window(active_window) if active_window_only else None
+    target_info = windows.resolve_window(hwnd=hwnd, title=title, exact=exact) if (hwnd is not None or title or background_mode) else None
+    if (hwnd is not None or title) and target_info is None:
+        raise ValueError("No matching window for tokenize target")
+    target_window = None if target_info is None else target_info.as_dict()
+    if target_window is None:
+        target_window = active_window
+    capture_rect = _rect_from_window(target_window) if (active_window_only or background_mode or hwnd is not None or title) else None
     screenshot_path = runs_dir() / "tokenize.bmp"
     shot = screen.screenshot(screenshot_path, rect=capture_rect)
     diagnostics: list[dict[str, object]] = []
 
     raw_tokens: list[dict[str, object]] = []
-    if active_window:
-        raw_tokens.append(_active_window_token(active_window))
+    if target_window:
+        raw_tokens.append(_active_window_token(target_window))
 
     if include_uia:
-        uia_tokens, uia_diagnostic = _uia_tokens(active_window_only=active_window_only)
+        uia_tokens, uia_diagnostic = _uia_tokens(target_window=target_window if (background_mode or hwnd is not None or title) else None, active_window_only=active_window_only, background_mode=background_mode)
         raw_tokens.extend(uia_tokens)
         if uia_diagnostic:
             diagnostics.append(uia_diagnostic)
@@ -139,9 +159,11 @@ def tokenize(
         "elapsed_ms": int((time.monotonic() - started) * 1000),
         "compact": compact,
         "active_window_only": active_window_only,
+        "background": background_mode,
         "dedupe": dedupe,
         "screen": screen.screen_info(),
         "active_window": active_window,
+        "target_window": target_window,
         "screenshot": shot,
         "tokens": output_tokens,
         "count": len(output_tokens),
@@ -150,7 +172,6 @@ def tokenize(
     }
     save_tokens({**payload, "tokens": full_tokens, "compact": False}, output_path)
     return payload
-
 
 def compact_tokens(token_items: list[dict[str, object]]) -> list[dict[str, object]]:
     return [{field: token.get(field) for field in COMPACT_FIELDS} for token in token_items]
@@ -326,26 +347,29 @@ def _active_window_token(active_window: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _uia_tokens(active_window_only: bool = False) -> tuple[list[dict[str, object]], dict[str, object] | None]:
-    data = inspect_active_window(max_depth=5)
+def _uia_tokens(target_window: dict[str, object] | None = None, active_window_only: bool = False, background_mode: bool = False) -> tuple[list[dict[str, object]], dict[str, object] | None]:
+    data = inspect_window(hwnd=int(target_window["hwnd"]), max_depth=5) if isinstance(target_window, dict) and target_window.get("hwnd") else inspect_active_window(max_depth=5)
     if not data.get("available"):
         return [], {"source": "uia", "available": False, "error": data.get("error"), "details": data.get("details")}
     if data.get("error"):
-        return [], {"source": "uia", "available": True, "error": data.get("error")}
+        return [], {"source": "uia", "available": True, "error": data.get("error"), "background": background_mode}
     tree = data.get("tree")
     if not isinstance(tree, dict):
-        return [], {"source": "uia", "available": True, "error": "No UIA tree returned"}
+        return [], {"source": "uia", "available": True, "error": "No UIA tree returned", "background": background_mode}
+    window_info = data.get("window") if isinstance(data.get("window"), dict) else target_window
     token_items: list[dict[str, object]] = []
-    _collect_uia_tokens(tree, token_items)
-    return token_items, {"source": "uia", "available": True, "active_window_only": active_window_only, "count": len(token_items)}
+    _collect_uia_tokens(tree, token_items, window_info=window_info)
+    return token_items, {"source": "uia", "available": True, "active_window_only": active_window_only, "background": background_mode, "count": len(token_items)}
 
 
-def _collect_uia_tokens(node: dict[str, object], token_items: list[dict[str, object]]) -> None:
+def _collect_uia_tokens(node: dict[str, object], token_items: list[dict[str, object]], window_info: dict[str, object] | None = None) -> None:
     rect = _normalize_rect(node.get("rect"))
     name = _clean_text(node.get("name"))
     control_type = _clean_text(node.get("control_type")) or "control"
     automation_id = _clean_text(node.get("automation_id"))
     class_name = _clean_text(node.get("class_name"))
+    patterns = [str(item) for item in node.get("patterns", [])] if isinstance(node.get("patterns"), list) else []
+    runtime_id = node.get("runtime_id") if isinstance(node.get("runtime_id"), list) else None
     text = name or automation_id or class_name
     clickable = _is_clickable_control(control_type)
     if rect and (text or clickable):
@@ -361,12 +385,13 @@ def _collect_uia_tokens(node: dict[str, object], token_items: list[dict[str, obj
                 "clickable": clickable,
                 "enabled": True,
                 "visible": True,
-                "metadata": {"automation_id": automation_id, "class_name": class_name},
+                "patterns": patterns,
+                "metadata": {"automation_id": automation_id, "class_name": class_name, "runtime_id": runtime_id, "patterns": patterns, "window_hwnd": None if not window_info else window_info.get("hwnd")},
             }
         )
     for child in node.get("children", []) or []:
         if isinstance(child, dict):
-            _collect_uia_tokens(child, token_items)
+            _collect_uia_tokens(child, token_items, window_info=window_info)
 
 
 def _ocr_tokens(image_path: Path, offset: dict[str, int] | None = None) -> tuple[list[dict[str, object]], dict[str, object] | None]:
@@ -414,6 +439,9 @@ def _normalize_token(token: dict[str, object]) -> dict[str, object] | None:
     enabled = bool(token.get("enabled", True))
     visible = bool(token.get("visible", rect is not None))
     bounds_valid = _bounds_valid(rect)
+    patterns = [str(item) for item in token.get("patterns", [])] if isinstance(token.get("patterns"), list) else []
+    if not patterns and isinstance(metadata.get("patterns"), list):
+        patterns = [str(item) for item in metadata.get("patterns", [])]
     normalized: dict[str, object] = {
         "type": token_type,
         "text": text,
@@ -426,8 +454,10 @@ def _normalize_token(token: dict[str, object]) -> dict[str, object] | None:
         "enabled": enabled,
         "visible": visible,
         "bounds_valid": bounds_valid,
+        "patterns": patterns,
         "metadata": metadata,
     }
+    normalized.update(background.token_background_capabilities(normalized))
     signature = _token_signature(normalized)
     normalized["signature"] = signature
     normalized["key"] = _token_key(normalized, signature)
