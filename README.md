@@ -13,10 +13,11 @@ WinCtl is not an autonomous agent. It does not plan tasks. It only exposes deskt
 - `click`, `move`, `type`, `paste`, `hotkey`, `key`, `scroll`, `wait`
 - `ocr`, `find-text`, `click-text` with optional Tesseract/Pillow dependencies
 - `inspect` with optional `pywinauto`
-- `tokenize`, `click-token`, `wait-window`, `wait-text`, `wait-token`
-- Token queries with `tokens` and `click-token --text` / `--source` / `--type`
-- Trace commands for reviewing and exporting action logs
-- Optional MCP server for agent integrations
+- `tokenize`, `tokens`, `resolve-token`, `click-token`, `wait-window`, `wait-text`, `wait-token`
+- Stable token `key`, `signature`, `score`, dedupe, and query match modes
+- Token queries with `tokens` / `resolve-token` / `click-token --text` / `--source` / `--type`
+- Trace commands for reviewing, exporting, and doctoring action logs
+- Optional MCP server for agent integrations with safe dry-run defaults
 - JSON output and action logging to `runs/actions.jsonl`
 - `--dry-run`, action delay, and optional `--after` screenshots
 
@@ -57,7 +58,8 @@ cd E:\javaProject\winctl
 python -m winctl observe
 python -m winctl active-window
 python -m winctl launch notepad --wait-title Notepad --focus
-python -m winctl tokenize
+python -m winctl tokenize --compact --active-window-only
+python -m winctl resolve-token --text "Untitled"
 python -m winctl click-token 1 --dry-run --expect-title Notepad
 python -m winctl paste "hello from agent" --expect-title Notepad --after
 python -m winctl observe
@@ -102,7 +104,7 @@ python -m winctl click-token 1 --expect-title "Notepad" --after
 python -m winctl observe
 ```
 
-Tokens include `id`, `type`, `text`, `name`, `source`, `rect`, `center`, `confidence`, and `clickable`. When OCR or UIA dependencies are missing, `tokenize` still returns active-window tokens and includes diagnostics.
+Tokens include `id`, `key`, `signature`, `type`, `text`, `name`, `source`, `rect`, `center`, `confidence`, `clickable`, `enabled`, `visible`, `bounds_valid`, and `score`. When OCR or UIA dependencies are missing, `tokenize` still returns active-window tokens and includes diagnostics.
 
 Waiting commands are non-destructive and output JSON:
 
@@ -119,15 +121,18 @@ Token queries are the recommended way for agents to operate UI elements without 
 ```powershell
 python -m winctl observe
 python -m winctl tokenize --compact --active-window-only
-python -m winctl tokens --compact --clickable
-python -m winctl click-token --text "OK" --dry-run
-python -m winctl click-token --source uia --type button --text "OK" --expect-title "Target App" --after
+python -m winctl tokens --compact --clickable --sort score
+python -m winctl resolve-token --text "OK" --match exact --source uia --type button
+python -m winctl click-token --text "OK" --match exact --source uia --type button --dry-run
+python -m winctl click-token --source uia --type button --text "OK" --match exact --expect-title "Target App" --after
+python -m winctl trace doctor
 python -m winctl observe
 ```
 
-If a query matches multiple candidates, WinCtl returns a JSON error with candidates. Add filters or pass `--first` to explicitly select the first match.
+`resolve-token` is the recommended no-action preflight for ambiguous UI. `click-token` returns a JSON error with candidates when a query matches multiple clickable tokens. Add filters or pass `--first` to explicitly select the first match.
 
 ```powershell
+python -m winctl resolve-token --text "OK" --first
 python -m winctl click-token --text "OK" --first --dry-run
 ```
 
@@ -151,11 +156,12 @@ This uses optional `pywinauto`. Some apps do not expose useful UI Automation tre
 
 ## Trace
 
-Trace commands read `runs\actions.jsonl` and never perform desktop actions.
+Trace commands read `runs\actions.jsonl` and never perform desktop actions. Action results and logs include `trace_id`, `session_id`, guard details, and target-window context.
 
 ```powershell
 python -m winctl trace list
 python -m winctl trace show --limit 5
+python -m winctl trace doctor
 python -m winctl trace export --output runs\trace.json
 ```
 
@@ -178,13 +184,13 @@ If the MCP SDK is missing, WinCtl prints a concise installation hint instead of 
 ## Safety Protocol
 
 - Observe before acting.
-- Prefer `tokenize` and `click-token` over raw coordinates.
+- Prefer `tokenize`, `resolve-token`, and `click-token` over raw coordinates.
 - Prefer text/control selectors over coordinates when reliable.
 - Verify after each action.
 - Stop before destructive actions, payments, account changes, sending messages, deleting files, installing software, auth prompts, password entry, or 2FA.
 - Use `--dry-run` for risky commands.
 - Use `--expect-title` or `--expect-process` before typing, pasting, clicking, or hotkeys in a specific app.
-- Review the guard audit in action results and `runs/actions.jsonl`.
+- Review `trace_id`, guard audit, and `trace doctor` output in action results and `runs/actions.jsonl`.
 - Use a dedicated browser profile and low-privilege account for autonomous workflows.
 
 ## Why This Exists

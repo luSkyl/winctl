@@ -61,6 +61,54 @@ def test_mcp_wrappers_are_safe_by_default(tmp_path, monkeypatch) -> None:
     )
     monkeypatch.setattr(mcp.tokens, "default_tokens_path", lambda: tokens_path)
     monkeypatch.setattr(mcp.tokens, "load_tokens", lambda: json.loads(tokens_path.read_text(encoding="utf-8")))
-    result = mcp.click_token(text="Codex", dry_run=True)
+    result = mcp.click_token(text="Codex", dry_run=True, source="active_window", type="window")
     assert result["ok"] is True
     assert result["dry_run"] is True
+    assert result["trace_id"].startswith("tr_")
+    assert result["target_window"] == result["guard"]["checked_window"]
+
+
+
+def test_trace_doctor_reports_safety_gaps(tmp_path) -> None:
+    log_path = tmp_path / "actions.jsonl"
+    log_path.write_text(
+        json.dumps({"timestamp": "t1", "command": "click", "result": {"ok": True}}) + "\n"
+        + json.dumps({"timestamp": "t2", "command": "paste", "trace_id": "tr_ok", "result": {"ok": False, "error": "boom", "guard": {"passed": False, "error": "bad"}}}) + "\n",
+        encoding="utf-8",
+    )
+    report = trace.doctor_trace(log_path)
+    assert report["ok"] is False
+    assert report["summary"]["missing_trace_id"] == 1
+    assert report["summary"]["missing_guard"] == 1
+    assert report["summary"]["failed_results"] == 1
+
+
+def test_trace_doctor_cli_command(tmp_path) -> None:
+    log_path = tmp_path / "actions.jsonl"
+    log_path.write_text(json.dumps({"timestamp": "t1", "command": "click", "result": {"ok": True}}) + "\n", encoding="utf-8")
+    parser = build_parser()
+    args = parser.parse_args(["trace", "doctor", "--path", str(log_path)])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["trace"]["summary"]["missing_trace_id"] == 1
+
+
+def test_mcp_list_and_resolve_token_support_query_options(tmp_path, monkeypatch) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens_path.write_text(
+        json.dumps(
+            {
+                "tokens": [
+                    {"id": 1, "source": "uia", "type": "button", "text": "Submit", "name": "Submit", "center": {"x": 1, "y": 2}, "confidence": 1.0, "clickable": True},
+                    {"id": 2, "source": "ocr", "type": "text", "text": "Submit", "name": "Submit", "center": {"x": 3, "y": 4}, "confidence": 0.7, "clickable": True},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp.tokens, "default_tokens_path", lambda: tokens_path)
+    listed = mcp.list_tokens(text="Submit", source="uia", type="button", compact=True)
+    resolved = mcp.resolve_token(text="Submit", source="uia", type="button", compact=True)
+    assert listed["count"] == 1
+    assert resolved["resolved"] is True
+    assert resolved["token"]["id"] == 1

@@ -1,6 +1,8 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,12 +30,16 @@ CLICKABLE_TYPES = {
     "tabitem",
     "treeitem",
 }
-COMPACT_FIELDS = ("id", "source", "type", "text", "name", "center", "clickable")
+COMPACT_FIELDS = ("id", "key", "source", "type", "text", "name", "center", "clickable", "score")
+MATCH_MODES = ("contains", "exact", "regex")
+TOKEN_SORTS = ("position", "score", "source")
 
 
 @dataclass(frozen=True)
 class Token:
     id: int
+    key: str
+    signature: str
     type: str
     text: str | None
     name: str | None
@@ -42,11 +48,17 @@ class Token:
     center: dict[str, int] | None
     confidence: float | None
     clickable: bool
+    enabled: bool
+    visible: bool
+    bounds_valid: bool
+    score: float
     metadata: dict[str, object]
 
     def as_dict(self) -> dict[str, object]:
         return {
             "id": self.id,
+            "key": self.key,
+            "signature": self.signature,
             "type": self.type,
             "text": self.text,
             "name": self.name,
@@ -55,6 +67,10 @@ class Token:
             "center": self.center,
             "confidence": self.confidence,
             "clickable": self.clickable,
+            "enabled": self.enabled,
+            "visible": self.visible,
+            "bounds_valid": self.bounds_valid,
+            "score": self.score,
             "metadata": self.metadata,
         }
 
@@ -85,6 +101,7 @@ def tokenize(
     include_ocr: bool = True,
     compact: bool = False,
     active_window_only: bool = False,
+    dedupe: bool = True,
 ) -> dict[str, object]:
     started = time.monotonic()
     active_window = windows.active_window_json()
@@ -110,7 +127,11 @@ def tokenize(
         if ocr_diagnostic:
             diagnostics.append(ocr_diagnostic)
 
-    sorted_tokens = _sort_tokens(raw_tokens)
+    normalized_tokens = [_normalize_token(token) for token in raw_tokens]
+    normalized_tokens = [token for token in normalized_tokens if token is not None]
+    if dedupe:
+        normalized_tokens = _dedupe_tokens(normalized_tokens)
+    sorted_tokens = _sort_tokens(normalized_tokens)
     full_tokens = [Token(id=index + 1, **token).as_dict() for index, token in enumerate(sorted_tokens)]
     output_tokens = compact_tokens(full_tokens) if compact else full_tokens
     payload: dict[str, object] = {
@@ -118,11 +139,13 @@ def tokenize(
         "elapsed_ms": int((time.monotonic() - started) * 1000),
         "compact": compact,
         "active_window_only": active_window_only,
+        "dedupe": dedupe,
         "screen": screen.screen_info(),
         "active_window": active_window,
         "screenshot": shot,
         "tokens": output_tokens,
         "count": len(output_tokens),
+        "raw_count": len(raw_tokens),
         "diagnostics": diagnostics,
     }
     save_tokens({**payload, "tokens": full_tokens, "compact": False}, output_path)
@@ -146,7 +169,13 @@ def filter_tokens(
     text: str | None = None,
     name: str | None = None,
     case_sensitive: bool = False,
+    match_mode: str = "contains",
+    min_confidence: float | None = None,
+    limit: int | None = None,
+    sort: str = "position",
 ) -> list[dict[str, object]]:
+    match_mode = _normalize_match_mode(match_mode)
+    sort = _normalize_sort(sort)
     results: list[dict[str, object]] = []
     for token in token_data.get("tokens", []):
         if not isinstance(token, dict):
@@ -157,17 +186,23 @@ def filter_tokens(
             continue
         if token_type and str(token.get("type", "")).casefold() != token_type.casefold():
             continue
-        if text and not _field_contains(token.get("text"), text, case_sensitive):
+        if min_confidence is not None and _confidence(token) < min_confidence:
             continue
-        if name and not _field_contains(token.get("name"), name, case_sensitive):
+        if text and not _field_matches(token.get("text"), text, case_sensitive, match_mode):
+            continue
+        if name and not _field_matches(token.get("name"), name, case_sensitive, match_mode):
             continue
         results.append(token)
+    results = sort_query_results(results, sort=sort)
+    if limit is not None:
+        results = results[: max(0, limit)]
     return results
 
 
 def select_token(
     token_data: dict[str, object],
     token_id: int | None = None,
+    key: str | None = None,
     text: str | None = None,
     name: str | None = None,
     source: str | None = None,
@@ -175,9 +210,15 @@ def select_token(
     clickable: bool = False,
     first: bool = False,
     case_sensitive: bool = False,
+    match_mode: str = "contains",
+    min_confidence: float | None = None,
+    sort: str = "position",
 ) -> tuple[dict[str, object] | None, list[dict[str, object]], str | None]:
     if token_id is not None:
         token = find_token_by_id(token_id, token_data)
+        return token, [] if token is None else [token], None if token else "not_found"
+    if key is not None:
+        token = find_token_by_key(key, token_data)
         return token, [] if token is None else [token], None if token else "not_found"
     candidates = filter_tokens(
         token_data,
@@ -187,6 +228,9 @@ def select_token(
         text=text,
         name=name,
         case_sensitive=case_sensitive,
+        match_mode=match_mode,
+        min_confidence=min_confidence,
+        sort=sort,
     )
     if not candidates:
         return None, [], "not_found"
@@ -195,9 +239,25 @@ def select_token(
     return candidates[0], candidates, None
 
 
+def sort_query_results(token_items: list[dict[str, object]], sort: str = "position") -> list[dict[str, object]]:
+    sort = _normalize_sort(sort)
+    if sort == "score":
+        return sorted(token_items, key=lambda token: (-_score(token), _source_rank(token), _rect_value(token, "top"), _rect_value(token, "left")))
+    if sort == "source":
+        return sorted(token_items, key=lambda token: (_source_rank(token), -_score(token), _rect_value(token, "top"), _rect_value(token, "left")))
+    return sorted(token_items, key=lambda token: (_rect_value(token, "top"), _rect_value(token, "left"), _source_rank(token), -_score(token)))
+
+
 def find_token_by_id(token_id: int, token_data: dict[str, object]) -> dict[str, object] | None:
     for token in token_data.get("tokens", []):
         if isinstance(token, dict) and token.get("id") == token_id:
+            return token
+    return None
+
+
+def find_token_by_key(key: str, token_data: dict[str, object]) -> dict[str, object] | None:
+    for token in token_data.get("tokens", []):
+        if isinstance(token, dict) and token.get("key") == key:
             return token
     return None
 
@@ -256,6 +316,8 @@ def _active_window_token(active_window: dict[str, object]) -> dict[str, object]:
         "center": _center(rect),
         "confidence": 1.0,
         "clickable": rect is not None,
+        "enabled": True,
+        "visible": rect is not None,
         "metadata": {
             "hwnd": active_window.get("hwnd"),
             "process_name": active_window.get("process_name"),
@@ -285,7 +347,8 @@ def _collect_uia_tokens(node: dict[str, object], token_items: list[dict[str, obj
     automation_id = _clean_text(node.get("automation_id"))
     class_name = _clean_text(node.get("class_name"))
     text = name or automation_id or class_name
-    if rect and (text or _is_clickable_control(control_type)):
+    clickable = _is_clickable_control(control_type)
+    if rect and (text or clickable):
         token_items.append(
             {
                 "type": control_type,
@@ -295,7 +358,9 @@ def _collect_uia_tokens(node: dict[str, object], token_items: list[dict[str, obj
                 "rect": rect,
                 "center": _center(rect),
                 "confidence": 1.0,
-                "clickable": _is_clickable_control(control_type),
+                "clickable": clickable,
+                "enabled": True,
+                "visible": True,
                 "metadata": {"automation_id": automation_id, "class_name": class_name},
             }
         )
@@ -330,10 +395,125 @@ def _ocr_tokens(image_path: Path, offset: dict[str, int] | None = None) -> tuple
                 "center": _center(rect),
                 "confidence": item.get("confidence"),
                 "clickable": True,
+                "enabled": True,
+                "visible": True,
                 "metadata": {},
             }
         )
     return token_items, {"source": "ocr", "available": True, "count": len(token_items), "image_path": data.get("image_path"), "offset": {"x": dx, "y": dy}}
+
+
+def _normalize_token(token: dict[str, object]) -> dict[str, object] | None:
+    rect = _normalize_rect(token.get("rect"))
+    text = _clean_text(token.get("text"))
+    name = _clean_text(token.get("name"))
+    token_type = _clean_text(token.get("type")) or "control"
+    source = _clean_text(token.get("source")) or "unknown"
+    metadata = token.get("metadata") if isinstance(token.get("metadata"), dict) else {}
+    clickable = bool(token.get("clickable")) and rect is not None
+    enabled = bool(token.get("enabled", True))
+    visible = bool(token.get("visible", rect is not None))
+    bounds_valid = _bounds_valid(rect)
+    normalized: dict[str, object] = {
+        "type": token_type,
+        "text": text,
+        "name": name,
+        "source": source,
+        "rect": rect,
+        "center": _center(rect),
+        "confidence": _confidence(token),
+        "clickable": clickable,
+        "enabled": enabled,
+        "visible": visible,
+        "bounds_valid": bounds_valid,
+        "metadata": metadata,
+    }
+    signature = _token_signature(normalized)
+    normalized["signature"] = signature
+    normalized["key"] = _token_key(normalized, signature)
+    normalized["score"] = _token_score(normalized)
+    return normalized
+
+
+def _dedupe_tokens(token_items: list[dict[str, object]]) -> list[dict[str, object]]:
+    best_by_signature: dict[str, dict[str, object]] = {}
+    for token in token_items:
+        signature = str(token.get("signature") or _token_signature(token))
+        existing = best_by_signature.get(signature)
+        if existing is None or _dedupe_rank(token) < _dedupe_rank(existing):
+            best_by_signature[signature] = token
+    return list(best_by_signature.values())
+
+
+def _dedupe_rank(token: dict[str, object]) -> tuple[int, float, int]:
+    return (_source_rank(token), -_score(token), -int(bool(token.get("clickable"))))
+
+
+def _token_key(token: dict[str, object], signature: str | None = None) -> str:
+    source = str(token.get("source") or "unknown")
+    digest = hashlib.sha1((signature or _token_signature(token)).encode("utf-8")).hexdigest()[:12]
+    return f"{source}:{digest}"
+
+
+def _token_signature(token: dict[str, object]) -> str:
+    rect = token.get("rect") if isinstance(token.get("rect"), dict) else {}
+    metadata = token.get("metadata") if isinstance(token.get("metadata"), dict) else {}
+    parts = [
+        str(token.get("type") or "").casefold(),
+        _normalized_text(token.get("text") or token.get("name")),
+        str(metadata.get("automation_id") or "").casefold(),
+        str(metadata.get("class_name") or "").casefold(),
+        str(_rect_bucket(rect)),
+    ]
+    return "|".join(parts)
+
+
+def _rect_bucket(rect: object) -> tuple[int, int, int, int] | tuple[()]:
+    if not isinstance(rect, dict):
+        return ()
+    return tuple(_bucket(_safe_int(rect.get(key))) for key in ("left", "top", "right", "bottom"))  # type: ignore[return-value]
+
+
+def _bucket(value: int) -> int:
+    return int(round(value / 4.0) * 4)
+
+
+def _safe_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _token_score(token: dict[str, object]) -> float:
+    score = 0.2
+    score += max(0.0, min(1.0, _confidence(token))) * 0.35
+    score += (1.0 - min(_source_rank(token), 3) * 0.15) * 0.2
+    if token.get("clickable"):
+        score += 0.15
+    if token.get("text") or token.get("name"):
+        score += 0.05
+    if token.get("bounds_valid"):
+        score += 0.05
+    return round(max(0.0, min(1.0, score)), 3)
+
+
+def _score(token: dict[str, object]) -> float:
+    try:
+        return float(token.get("score", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _confidence(token: dict[str, object]) -> float:
+    value = token.get("confidence")
+    try:
+        confidence = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+    if confidence > 1.0:
+        confidence = confidence / 100.0
+    return max(0.0, min(1.0, confidence))
 
 
 def _sort_tokens(token_items: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -347,10 +527,7 @@ def _source_rank(token: dict[str, object]) -> int:
 def _rect_value(token: dict[str, object], key: str) -> int:
     rect = token.get("rect")
     if isinstance(rect, dict):
-        try:
-            return int(rect.get(key, 0))
-        except (TypeError, ValueError):
-            return 0
+        return _safe_int(rect.get(key))
     return 0
 
 
@@ -403,6 +580,10 @@ def _center(rect: dict[str, int] | None) -> dict[str, int] | None:
     return {"x": rect["left"] + rect["width"] // 2, "y": rect["top"] + rect["height"] // 2}
 
 
+def _bounds_valid(rect: dict[str, int] | None) -> bool:
+    return rect is not None and rect.get("width", 0) > 0 and rect.get("height", 0) > 0
+
+
 def _clean_text(value: object) -> str | None:
     if value is None:
         return None
@@ -410,13 +591,39 @@ def _clean_text(value: object) -> str | None:
     return text or None
 
 
-def _field_contains(value: object, query: str, case_sensitive: bool) -> bool:
+def _normalized_text(value: object) -> str:
+    if value is None:
+        return ""
+    return " ".join(str(value).split()).casefold()
+
+
+def _field_matches(value: object, query: str, case_sensitive: bool, match_mode: str) -> bool:
     if value is None:
         return False
     haystack = str(value)
-    if case_sensitive:
-        return query in haystack
-    return query.casefold() in haystack.casefold()
+    needle = query if case_sensitive else query.casefold()
+    comparable = haystack if case_sensitive else haystack.casefold()
+    if match_mode == "exact":
+        return comparable == needle
+    if match_mode == "regex":
+        flags = 0 if case_sensitive else re.IGNORECASE
+        try:
+            return re.search(query, haystack, flags=flags) is not None
+        except re.error:
+            return False
+    return needle in comparable
+
+
+def _field_contains(value: object, query: str, case_sensitive: bool) -> bool:
+    return _field_matches(value, query, case_sensitive, "contains")
+
+
+def _normalize_match_mode(match_mode: str) -> str:
+    return match_mode if match_mode in MATCH_MODES else "contains"
+
+
+def _normalize_sort(sort: str) -> str:
+    return sort if sort in TOKEN_SORTS else "position"
 
 
 def _is_clickable_control(control_type: str | None) -> bool:

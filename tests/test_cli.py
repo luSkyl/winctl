@@ -126,7 +126,7 @@ def test_tokens_filter_and_compact(tmp_path) -> None:
     payload, exit_code = execute(args)
     assert exit_code == 0
     assert payload["count"] == 1
-    assert payload["tokens"][0] == {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 1, "y": 2}, "clickable": True}
+    assert payload["tokens"][0] == {"id": 1, "key": None, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 1, "y": 2}, "clickable": True, "score": None}
 
 
 def test_click_token_query_matches_one(tmp_path) -> None:
@@ -145,6 +145,7 @@ def test_click_token_query_matches_one(tmp_path) -> None:
     assert exit_code == 0
     assert payload["args"]["token_id"] == 1
     assert payload["guard"]["passed"] is True
+    assert payload["trace_id"].startswith("tr_")
 
 
 def test_click_token_query_ambiguous_requires_first(tmp_path) -> None:
@@ -188,3 +189,62 @@ def test_tokenize_active_window_only_and_compact_parse() -> None:
     args = parser.parse_args(["tokenize", "--active-window-only", "--compact", "--no-uia", "--no-ocr"])
     assert args.active_window_only is True
     assert args.compact is True
+
+
+
+def test_filter_tokens_match_modes_and_min_confidence() -> None:
+    token_data = {
+        "tokens": [
+            {"id": 1, "source": "uia", "type": "button", "text": "OK", "confidence": 1.0, "score": 0.9, "clickable": True},
+            {"id": 2, "source": "ocr", "type": "text", "text": "OK Cancel", "confidence": 0.4, "score": 0.2, "clickable": True},
+        ]
+    }
+    exact = tokens.filter_tokens(token_data, text="OK", match_mode="exact", min_confidence=0.5)
+    regex = tokens.filter_tokens(token_data, text="^OK", match_mode="regex")
+    assert [token["id"] for token in exact] == [1]
+    assert [token["id"] for token in regex] == [1, 2]
+
+
+def test_normalize_token_adds_key_score_and_dedupe() -> None:
+    raw = {
+        "source": "uia",
+        "type": "button",
+        "text": "OK",
+        "name": "OK",
+        "rect": {"left": 0, "top": 0, "right": 20, "bottom": 20, "width": 20, "height": 20},
+        "confidence": 1.0,
+        "clickable": True,
+        "metadata": {"automation_id": "ok"},
+    }
+    first = tokens._normalize_token(raw)
+    second = tokens._normalize_token(dict(raw))
+    assert first is not None and second is not None
+    assert first["key"] == second["key"]
+    assert first["score"] > 0
+    assert len(tokens._dedupe_tokens([first, second])) == 1
+
+
+def test_resolve_token_returns_candidates_without_action(tmp_path) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {"id": 1, "source": "uia", "type": "button", "text": "OK", "name": "OK", "center": {"x": 10, "y": 20}, "clickable": True},
+                {"id": 2, "source": "ocr", "type": "text", "text": "OK", "name": "OK", "center": {"x": 30, "y": 40}, "clickable": True},
+            ]
+        },
+        tokens_path,
+    )
+    parser = build_parser()
+    args = parser.parse_args(["resolve-token", "--tokens-path", str(tokens_path), "--text", "OK", "--compact"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["resolved"] is False
+    assert payload["selection_error"] == "ambiguous"
+    assert payload["count"] == 2
+
+    args = parser.parse_args(["resolve-token", "--tokens-path", str(tokens_path), "--text", "OK", "--first"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["resolved"] is True
+    assert payload["token"]["id"] == 1

@@ -104,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
     tokenize.add_argument("--no-ocr", action="store_true", help="Skip OCR tokens")
     tokenize.add_argument("--compact", action="store_true", help="Return compact token objects")
     tokenize.add_argument("--active-window-only", action="store_true", help="Capture/OCR only the active window")
+    tokenize.add_argument("--dedupe", dest="dedupe", action="store_true", default=True, help="Deduplicate equivalent tokens; enabled by default")
+    tokenize.add_argument("--no-dedupe", dest="dedupe", action="store_false", help="Keep raw duplicate tokens")
 
     tokens_parser = subparsers.add_parser("tokens", help="List tokens from the latest tokenize result")
     tokens_parser.add_argument("--tokens-path", default=None)
@@ -111,18 +113,43 @@ def build_parser() -> argparse.ArgumentParser:
     tokens_parser.add_argument("--source", choices=["active_window", "uia", "ocr"], default=None)
     tokens_parser.add_argument("--type", dest="token_type", default=None)
     tokens_parser.add_argument("--text", default=None)
+    tokens_parser.add_argument("--name", default=None)
+    tokens_parser.add_argument("--match", dest="match_mode", choices=tokens.MATCH_MODES, default="contains")
+    tokens_parser.add_argument("--min-confidence", type=float, default=None)
+    tokens_parser.add_argument("--limit", type=int, default=None)
+    tokens_parser.add_argument("--sort", choices=tokens.TOKEN_SORTS, default="position")
     tokens_parser.add_argument("--compact", action="store_true")
     tokens_parser.add_argument("--case-sensitive", action="store_true")
+
+    resolve_token = subparsers.add_parser("resolve-token", help="Resolve a token query without performing an action")
+    resolve_token.add_argument("token_id", type=int, nargs="?")
+    resolve_token.add_argument("--tokens-path", default=None)
+    resolve_token.add_argument("--key", default=None)
+    resolve_token.add_argument("--text", default=None)
+    resolve_token.add_argument("--name", default=None)
+    resolve_token.add_argument("--source", choices=["active_window", "uia", "ocr"], default=None)
+    resolve_token.add_argument("--type", dest="token_type", default=None)
+    resolve_token.add_argument("--clickable", action="store_true")
+    resolve_token.add_argument("--first", action="store_true")
+    resolve_token.add_argument("--case-sensitive", action="store_true")
+    resolve_token.add_argument("--match", dest="match_mode", choices=tokens.MATCH_MODES, default="contains")
+    resolve_token.add_argument("--min-confidence", type=float, default=None)
+    resolve_token.add_argument("--sort", choices=tokens.TOKEN_SORTS, default="position")
+    resolve_token.add_argument("--compact", action="store_true")
 
     click_token = subparsers.add_parser("click-token", help="Click a token from the latest tokenize result")
     click_token.add_argument("token_id", type=int, nargs="?")
     click_token.add_argument("--tokens-path", default=None)
+    click_token.add_argument("--key", default=None)
     click_token.add_argument("--text", default=None)
     click_token.add_argument("--name", default=None)
     click_token.add_argument("--source", choices=["active_window", "uia", "ocr"], default=None)
     click_token.add_argument("--type", dest="token_type", default=None)
     click_token.add_argument("--first", action="store_true")
     click_token.add_argument("--case-sensitive", action="store_true")
+    click_token.add_argument("--match", dest="match_mode", choices=tokens.MATCH_MODES, default="contains")
+    click_token.add_argument("--min-confidence", type=float, default=None)
+    click_token.add_argument("--sort", choices=tokens.TOKEN_SORTS, default="position")
     click_token.add_argument("--button", choices=["left", "right", "middle"], default="left")
     add_action_options(click_token)
 
@@ -154,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
     trace_export = trace_subparsers.add_parser("export", help="Export trace log as JSON")
     trace_export.add_argument("--output", default=None)
     trace_export.add_argument("--path", default=None)
+    trace_doctor = trace_subparsers.add_parser("doctor", help="Audit action traces for safety gaps")
+    trace_doctor.add_argument("--path", default=None)
 
     return parser
 
@@ -193,6 +222,14 @@ def require_guard(args: argparse.Namespace) -> dict[str, object]:
     return guard
 
 
+def traced_ok(trace_command: str, **payload: Any) -> dict[str, Any]:
+    return ok(**logs.trace_context(trace_command), **payload)
+
+
+def traced_dry_run(trace_command: str, action_args: dict[str, object], **payload: Any) -> dict[str, Any]:
+    return traced_ok(trace_command, **payload, **safety.dry_run_payload(trace_command, action_args))
+
+
 def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     command = args.command
     if command == "observe":
@@ -218,12 +255,12 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if command == "focus":
         action_args = {"title": args.title, "exact": args.exact}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            return traced_dry_run(command, action_args), 0
         info = windows.focus_window(args.title, exact=args.exact)
         if info is None:
             return error("No matching visible window", **action_args), 2
         safety.throttle()
-        payload = ok(focused=info.as_dict())
+        payload = traced_ok(command, focused=info.as_dict())
         logs.log_action(command, action_args, payload)
         return payload, 0
 
@@ -233,91 +270,98 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             return error("launch requires a command"), 2
         action_args = {"command": command_line, "wait_title": args.wait_title, "focus": args.focus, "timeout": args.timeout}
         if args.dry_run:
-            return ok(**safety.dry_run_payload("launch", action_args)), 0
+            return traced_dry_run("launch", action_args), 0
         pid = windows.launch(command_line)
         waited = None
         if args.wait_title:
             waited = windows.wait_for_window(args.wait_title, timeout=args.timeout)
             if waited and args.focus:
                 waited = windows.focus_window(args.wait_title) or waited
-        payload = ok(pid=pid, command=command_line, waited_window=None if waited is None else waited.as_dict())
+        payload = traced_ok("launch", command=command_line, pid=pid, waited_window=None if waited is None else waited.as_dict())
         logs.log_action("launch", action_args, payload)
         return payload, 0
 
     if command == "click":
         action_args = {"x": args.x, "y": args.y, "button": args.button, "clicks": args.clicks}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.click(args.x, args.y, button=args.button, clicks=args.clicks)
         safety.throttle(args.delay)
-        payload = ok(cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "move":
         action_args = {"x": args.x, "y": args.y}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.move(args.x, args.y)
         safety.throttle(args.delay)
-        payload = ok(cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, cursor={"x": args.x, "y": args.y}, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "type":
         action_args = {"text_length": len(args.text), "interval": args.interval}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.type_text(args.text, interval=args.interval)
         safety.throttle(args.delay)
-        payload = ok(typed_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, typed_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "paste":
         action_args = {"text_length": len(args.text)}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         clipboard_ctl.paste_text(args.text)
         safety.throttle(args.delay)
-        payload = ok(pasted_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, pasted_chars=len(args.text), guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "hotkey":
         action_args = {"keys": args.keys}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.hotkey(args.keys)
         safety.throttle(args.delay)
-        payload = ok(keys=args.keys, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, keys=args.keys, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "key":
         action_args = {"key": args.key}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.press_key(args.key)
         safety.throttle(args.delay)
-        payload = ok(key=args.key, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, key=args.key, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
     if command == "scroll":
         action_args = {"amount": args.amount}
         if args.dry_run:
-            return ok(**safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.scroll(args.amount)
         safety.throttle(args.delay)
-        payload = ok(amount=args.amount, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, amount=args.amount, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
@@ -333,6 +377,7 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             include_ocr=not args.no_ocr,
             compact=args.compact,
             active_window_only=args.active_window_only,
+            dedupe=args.dedupe,
         )
         return ok(tokenize=data, tokens_path=str(output_path or tokens.default_tokens_path())), 0
 
@@ -345,10 +390,45 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             source=args.source,
             token_type=args.token_type,
             text=args.text,
+            name=args.name,
             case_sensitive=args.case_sensitive,
+            match_mode=args.match_mode,
+            min_confidence=args.min_confidence,
+            limit=args.limit,
+            sort=args.sort,
         )
         output_tokens = tokens.compact_tokens(matches) if args.compact else matches
         return ok(tokens=output_tokens, count=len(output_tokens), tokens_path=str(tokens_path or tokens.default_tokens_path()), compact=args.compact), 0
+
+    if command == "resolve-token":
+        tokens_path = Path(args.tokens_path).expanduser() if args.tokens_path else None
+        token_data = tokens.load_tokens(tokens_path)
+        token, candidates, selection_error = tokens.select_token(
+            token_data,
+            token_id=args.token_id,
+            key=args.key,
+            text=args.text,
+            name=args.name,
+            source=args.source,
+            token_type=args.token_type,
+            clickable=args.clickable,
+            first=args.first,
+            case_sensitive=args.case_sensitive,
+            match_mode=args.match_mode,
+            min_confidence=args.min_confidence,
+            sort=args.sort,
+        )
+        output_token = tokens.compact_tokens([token])[0] if args.compact and token else token
+        output_candidates = tokens.compact_tokens(candidates) if args.compact else candidates
+        return ok(
+            resolved=token is not None and selection_error is None,
+            token=output_token,
+            candidates=output_candidates,
+            count=len(candidates),
+            selection_error=selection_error,
+            tokens_path=str(tokens_path or tokens.default_tokens_path()),
+            match_mode=args.match_mode,
+        ), 0
 
     if command == "click-token":
         tokens_path = Path(args.tokens_path).expanduser() if args.tokens_path else None
@@ -356,6 +436,7 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         token, candidates, selection_error = tokens.select_token(
             token_data,
             token_id=args.token_id,
+            key=args.key,
             text=args.text,
             name=args.name,
             source=args.source,
@@ -363,21 +444,27 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             clickable=True,
             first=args.first,
             case_sensitive=args.case_sensitive,
+            match_mode=args.match_mode,
+            min_confidence=args.min_confidence,
+            sort=args.sort,
         )
         if selection_error == "ambiguous":
             return error("Token query matched multiple candidates; pass --first or narrow the query", candidates=candidates, count=len(candidates)), 2
         if token is None:
-            return error("Token not found", token_id=args.token_id, text=args.text, name=args.name, source=args.source, type=args.token_type, tokens_path=str(tokens_path or tokens.default_tokens_path())), 2
+            return error("Token not found", token_id=args.token_id, key=args.key, text=args.text, name=args.name, source=args.source, type=args.token_type, tokens_path=str(tokens_path or tokens.default_tokens_path())), 2
         try:
             center = tokens.validate_clickable_token(token)
         except ValueError as exc:
             return error(str(exc), token=token), 2
         action_args = {
             "token_id": token.get("id"),
+            "key": token.get("key") or args.key,
             "text": args.text,
             "name": args.name,
             "source": args.source,
             "type": args.token_type,
+            "match_mode": args.match_mode,
+            "min_confidence": args.min_confidence,
             "first": args.first,
             "x": center["x"],
             "y": center["y"],
@@ -385,11 +472,12 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "tokens_path": str(tokens_path or tokens.default_tokens_path()),
         }
         if args.dry_run:
-            return ok(token=token, guard=guard_for_args(args), **safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, token=token, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.click(center["x"], center["y"], button=args.button)
         safety.throttle(args.delay)
-        payload = ok(token=token, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, token=token, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 
@@ -416,6 +504,8 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         if args.trace_command == "export":
             output = Path(args.output).expanduser() if args.output else None
             return ok(trace=trace.export_trace(output=output, path=path)), 0
+        if args.trace_command == "doctor":
+            return ok(trace=trace.doctor_trace(path)), 0
         return error(f"Unknown trace command: {args.trace_command}"), 2
 
     if command == "ocr":
@@ -437,11 +527,12 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         center = first["center"]
         action_args = {"text": args.text, "x": center["x"], "y": center["y"]}
         if args.dry_run:
-            return ok(match=first, **safety.dry_run_payload(command, action_args)), 0
+            guard = guard_for_args(args)
+            return traced_dry_run(command, action_args, match=first, guard=guard, target_window=guard.get("checked_window")), 0
         guard = require_guard(args)
         input_ctl.click(center["x"], center["y"])
         safety.throttle(args.delay)
-        payload = ok(match=first, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
+        payload = traced_ok(command, match=first, guard=guard, target_window=guard.get("checked_window"), after=maybe_after(args.after))
         logs.log_action(command, action_args, payload)
         return payload, 0
 

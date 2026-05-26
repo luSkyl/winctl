@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0-alpha
+
+- Added stable token `key`, `signature`, `score`, `enabled`, `visible`, and `bounds_valid` fields.
+- Added token dedupe and normalized scoring during `tokenize`.
+- Added `resolve-token` for non-destructive token query resolution.
+- Added token query match modes, confidence filtering, limits, and sort options.
+- Aligned MCP wrappers with CLI token query parameters and safe dry-run defaults.
+- Added trace/session/request metadata to action results and action logs.
+- Added `trace doctor` for guard, trace_id, failure, and after-screenshot audit checks.
+- Updated docs, examples, and non-interactive tests for the Codex-first workflow.
+
 ## 0.4.0-alpha
 
 - Added trace commands for listing, showing, and exporting action logs.
