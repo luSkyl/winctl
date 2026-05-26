@@ -375,3 +375,57 @@ def test_invoke_token_expect_title_checks_target_window(tmp_path, monkeypatch) -
     assert payload["guard"]["passed"] is False
     assert payload["guard"]["checked_window"]["title"] == "Calculator"
     assert payload["mode"] == "background"
+
+
+def test_v07_capture_backend_and_compat_parse() -> None:
+    parser = build_parser()
+    observe = parser.parse_args(["observe-window", "--title", "Notepad", "--capture-backend", "bitblt", "--no-fallback"])
+    assert observe.capture_backend == "bitblt"
+    assert observe.no_fallback is True
+    tokenize_args = parser.parse_args(["tokenize", "--background", "--capture-backend", "printwindow", "--no-capture-fallback"])
+    assert tokenize_args.capture_backend == "printwindow"
+    assert tokenize_args.no_capture_fallback is True
+    compat_args = parser.parse_args(["compat-window", "--title", "Notepad", "--no-screenshot"])
+    assert compat_args.command == "compat-window"
+    assert compat_args.no_screenshot is True
+
+
+def test_compat_window_command_returns_report(monkeypatch) -> None:
+    parser = build_parser()
+    monkeypatch.setattr("winctl.cli.compat.window_report", lambda **_kwargs: {"ok": True, "window": {"title": "App"}, "background": {}})
+    args = parser.parse_args(["compat-window", "--title", "App", "--no-screenshot"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["compat"]["window"]["title"] == "App"
+
+
+def test_background_action_after_capture_on_success(tmp_path, monkeypatch) -> None:
+    tokens_path = tmp_path / "tokens.json"
+    tokens.save_tokens(
+        {
+            "tokens": [
+                {
+                    "id": 1,
+                    "source": "uia",
+                    "type": "button",
+                    "text": "OK",
+                    "name": "OK",
+                    "patterns": ["InvokePattern"],
+                    "background_supported": True,
+                    "requires_foreground": False,
+                    "metadata": {"window_hwnd": 123},
+                }
+            ]
+        },
+        tokens_path,
+    )
+    monkeypatch.setattr("winctl.cli.target_window_for_token", lambda _token: {"hwnd": 123, "title": "App", "process_name": "app.exe"})
+    monkeypatch.setattr("winctl.cli.background.background_action_payload", lambda *_args, **_kwargs: {"ok": True, "action": "invoke", "mode": "background", "backend": "uia.invoke", "dry_run": False})
+    monkeypatch.setattr("winctl.cli.background.capture_after_window", lambda *_args, **_kwargs: {"path": "after.bmp", "backend": "printwindow"})
+    monkeypatch.setattr("winctl.cli.logs.log_action", lambda *_args, **_kwargs: None)
+    parser = build_parser()
+    args = parser.parse_args(["invoke-token", "--tokens-path", str(tokens_path), "--text", "OK", "--after"])
+    payload, exit_code = execute(args)
+    assert exit_code == 0
+    assert payload["after"]["backend"] == "printwindow"
+    assert payload["target_window"]["hwnd"] == 123

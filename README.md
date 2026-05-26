@@ -15,7 +15,7 @@ WinCtl is not an autonomous agent. It does not plan tasks. It only exposes deskt
 - `inspect` with optional `pywinauto`
 - `tokenize`, `tokens`, `resolve-token`, `click-token`, `wait-window`, `wait-text`, `wait-token`
 - Stable token `key`, `signature`, `score`, dedupe, query match modes, and background capability fields
-- Background-first commands: `observe-window`, `inspect-window`, `invoke-token`, `set-token-text`, `select-token`, `scroll-token`
+- Background-first commands: `observe-window`, `inspect-window`, `compat-window`, `invoke-token`, `set-token-text`, `select-token`, `scroll-token`
 - Token queries with `tokens` / `resolve-token` / `click-token --text` / `--source` / `--type`
 - Trace commands for reviewing, exporting, and doctoring action logs
 - Optional MCP server for agent integrations with safe dry-run defaults
@@ -96,14 +96,15 @@ Every action outputs JSON. Real foreground actions are blocked unless `--allow-f
 
 ## Background Mode
 
-WinCtl v0.6 is background-first: it prefers UI Automation and window-scoped observation over global mouse, keyboard, focus, or z-order changes.
+WinCtl v0.7 is background-first: it prefers UI Automation and window-scoped observation over global mouse, keyboard, focus, or z-order changes.
 
 ```powershell
-python -m winctl observe-window --title "Notepad" --background
+python -m winctl observe-window --title "Notepad" --background --capture-backend auto
+python -m winctl compat-window --title "Notepad"
 python -m winctl inspect-window --title "Notepad"
-python -m winctl tokenize --title "Notepad" --background --compact
+python -m winctl tokenize --title "Notepad" --background --compact --capture-backend auto
 python -m winctl invoke-token --text "OK" --dry-run
-python -m winctl set-token-text --type edit "hello" --dry-run
+python -m winctl invoke-token --text "OK" --after
 python -m winctl trace doctor
 ```
 
@@ -111,15 +112,19 @@ If a token cannot be controlled through UIA patterns, WinCtl returns `requires_f
 
 Background token actions with `--expect-title` or `--expect-process` guard the token's target window instead of the active foreground window.
 
+`--capture-backend auto` tries `PrintWindow` first, then falls back to safe screen-region `BitBlt` with diagnostics. `BitBlt` never focuses a window, but it can include occlusion if another window covers the target. Use `compat-window` to inspect capture and UIA readiness before automating a new app.
+
 ## Token Workflow
 
 `tokenize` combines the active window, optional UI Automation data, and optional OCR data into a stable list of tokens. The latest result is saved to `runs\tokens.json`.
 
 ```powershell
-python -m winctl observe-window --title "Notepad" --background
-python -m winctl tokenize --title "Notepad" --background --compact
+python -m winctl compat-window --title "Notepad"
+python -m winctl observe-window --title "Notepad" --background --capture-backend auto
+python -m winctl tokenize --title "Notepad" --background --compact --capture-backend auto
 python -m winctl resolve-token --text "OK" --match exact
 python -m winctl invoke-token --text "OK" --match exact --dry-run
+python -m winctl invoke-token --text "OK" --match exact --after
 python -m winctl trace doctor
 python -m winctl observe
 ```

@@ -97,6 +97,8 @@ user32.SetActiveWindow.argtypes = [wintypes.HWND]
 user32.SetActiveWindow.restype = wintypes.HWND
 user32.SetFocus.argtypes = [wintypes.HWND]
 user32.SetFocus.restype = wintypes.HWND
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.PrintWindow.restype = wintypes.BOOL
 user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
 user32.AttachThreadInput.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -244,6 +246,10 @@ def show_window(hwnd: int, command: int) -> bool:
 
 def set_foreground_window(hwnd: int) -> bool:
     return bool(user32.SetForegroundWindow(hwnd))
+
+
+def print_window(hwnd: int, hdc: int, flags: int = 0) -> bool:
+    return bool(user32.PrintWindow(hwnd, hdc, flags))
 
 
 def force_foreground_window(hwnd: int) -> bool:

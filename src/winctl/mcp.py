@@ -6,7 +6,7 @@ from typing import Any
 
 from . import clipboard as clipboard_ctl
 from . import input as input_ctl
-from . import background, logs, safety, screen, tokens, windows
+from . import background, compat, logs, safety, screen, tokens, windows
 from .paths import runs_dir
 
 INSTALL_HINT = "MCP support requires the MCP Python SDK. Install with: python -m pip install mcp"
@@ -41,8 +41,52 @@ def observe() -> dict[str, Any]:
     return {"screenshot": shot, "screen": screen.screen_info(), "active_window": windows.active_window_json()}
 
 
-def tokenize(compact: bool = True, active_window_only: bool = False, include_uia: bool = True, include_ocr: bool = True, dedupe: bool = True, background_mode: bool = False, title: str | None = None, hwnd: int | None = None, exact: bool = False) -> dict[str, Any]:
-    return tokens.tokenize(compact=compact, active_window_only=active_window_only, include_uia=include_uia, include_ocr=include_ocr, dedupe=dedupe, background_mode=background_mode, title=title, hwnd=hwnd, exact=exact)
+def tokenize(
+    compact: bool = True,
+    active_window_only: bool = False,
+    include_uia: bool = True,
+    include_ocr: bool = True,
+    dedupe: bool = True,
+    background_mode: bool = False,
+    title: str | None = None,
+    hwnd: int | None = None,
+    exact: bool = False,
+    capture_backend: str = "auto",
+    allow_capture_fallback: bool = True,
+) -> dict[str, Any]:
+    return tokens.tokenize(
+        compact=compact,
+        active_window_only=active_window_only,
+        include_uia=include_uia,
+        include_ocr=include_ocr,
+        dedupe=dedupe,
+        background_mode=background_mode,
+        title=title,
+        hwnd=hwnd,
+        exact=exact,
+        capture_backend=capture_backend,
+        allow_capture_fallback=allow_capture_fallback,
+    )
+
+
+def compat_window(
+    title: str | None = None,
+    hwnd: int | None = None,
+    exact: bool = False,
+    capture_backend: str = "auto",
+    allow_fallback: bool = True,
+    include_screenshot: bool = True,
+    max_depth: int = 5,
+) -> dict[str, Any]:
+    return compat.window_report(
+        hwnd=hwnd,
+        title=title,
+        exact=exact,
+        capture_backend=capture_backend,
+        allow_fallback=allow_fallback,
+        include_screenshot=include_screenshot,
+        max_depth=max(0, max_depth),
+    )
 
 
 def list_tokens(
@@ -265,6 +309,9 @@ def _background_token_tool(
     allow_foreground: bool = False,
     expect_title: str | None = None,
     expect_process: str | None = None,
+    after: bool = False,
+    after_backend: str = "auto",
+    allow_after_fallback: bool = True,
     **query: Any,
 ) -> dict[str, Any]:
     token, candidates, selection_error, path = _token_for_background_action(action, **query)
@@ -293,7 +340,8 @@ def _background_token_tool(
             "allow_foreground": allow_foreground,
         }
     result = background.background_action_payload(action, token, dry_run=dry_run, value=value, amount=amount)
-    return {**logs.trace_context(action), **result, "guard": guard, "target_window": target_window, "tokens_path": str(path or tokens.default_tokens_path()), "background_only": background_only, "allow_foreground": allow_foreground}
+    after_payload = background.capture_after_window(target_window, bool(after and not dry_run and result.get("ok")), backend=after_backend, allow_fallback=allow_after_fallback)
+    return {**logs.trace_context(action), **result, "guard": guard, "target_window": target_window, "tokens_path": str(path or tokens.default_tokens_path()), "background_only": background_only, "allow_foreground": allow_foreground, "after": after_payload}
 
 
 def invoke_token(
@@ -315,6 +363,9 @@ def invoke_token(
     allow_foreground: bool = False,
     expect_title: str | None = None,
     expect_process: str | None = None,
+    after: bool = False,
+    after_backend: str = "auto",
+    allow_after_fallback: bool = True,
 ) -> dict[str, Any]:
     return _background_token_tool(
         "invoke",
@@ -323,6 +374,9 @@ def invoke_token(
         allow_foreground=allow_foreground,
         expect_title=expect_title,
         expect_process=expect_process,
+        after=after,
+        after_backend=after_backend,
+        allow_after_fallback=allow_after_fallback,
         id=id,
         token_id=token_id,
         key=key,
@@ -359,6 +413,9 @@ def set_token_text(
     allow_foreground: bool = False,
     expect_title: str | None = None,
     expect_process: str | None = None,
+    after: bool = False,
+    after_backend: str = "auto",
+    allow_after_fallback: bool = True,
 ) -> dict[str, Any]:
     return _background_token_tool(
         "set_value",
@@ -368,6 +425,9 @@ def set_token_text(
         allow_foreground=allow_foreground,
         expect_title=expect_title,
         expect_process=expect_process,
+        after=after,
+        after_backend=after_backend,
+        allow_after_fallback=allow_after_fallback,
         id=id,
         token_id=token_id,
         key=key,
@@ -403,6 +463,9 @@ def select_token(
     allow_foreground: bool = False,
     expect_title: str | None = None,
     expect_process: str | None = None,
+    after: bool = False,
+    after_backend: str = "auto",
+    allow_after_fallback: bool = True,
 ) -> dict[str, Any]:
     return _background_token_tool(
         "select",
@@ -411,6 +474,9 @@ def select_token(
         allow_foreground=allow_foreground,
         expect_title=expect_title,
         expect_process=expect_process,
+        after=after,
+        after_backend=after_backend,
+        allow_after_fallback=allow_after_fallback,
         id=id,
         token_id=token_id,
         key=key,
@@ -447,6 +513,9 @@ def scroll_token(
     allow_foreground: bool = False,
     expect_title: str | None = None,
     expect_process: str | None = None,
+    after: bool = False,
+    after_backend: str = "auto",
+    allow_after_fallback: bool = True,
 ) -> dict[str, Any]:
     return _background_token_tool(
         "scroll",
@@ -456,6 +525,9 @@ def scroll_token(
         allow_foreground=allow_foreground,
         expect_title=expect_title,
         expect_process=expect_process,
+        after=after,
+        after_backend=after_backend,
+        allow_after_fallback=allow_after_fallback,
         id=id,
         token_id=token_id,
         key=key,
@@ -487,6 +559,7 @@ def create_server():
 
     server.tool()(observe)
     server.tool()(tokenize)
+    server.tool()(compat_window)
     server.tool(name="tokens")(list_tokens)
     server.tool()(resolve_token)
     server.tool()(click_token)

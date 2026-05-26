@@ -1,6 +1,6 @@
 # Background Control
 
-WinCtl v0.6 is background-first. It prefers UI Automation and window-scoped inspection over global mouse, keyboard, focus, or z-order changes.
+WinCtl v0.7 is background-first. It prefers UI Automation and window-scoped inspection over global mouse, keyboard, focus, or z-order changes.
 
 ## Principles
 
@@ -13,17 +13,26 @@ WinCtl v0.6 is background-first. It prefers UI Automation and window-scoped insp
 ## Window-Scoped Observation
 
 ```powershell
-python -m winctl observe-window --title "Notepad" --background
+python -m winctl observe-window --title "Notepad" --background --capture-backend auto
 python -m winctl inspect-window --title "Notepad"
-python -m winctl tokenize --title "Notepad" --background --compact
+python -m winctl tokenize --title "Notepad" --background --compact --capture-backend auto
+python -m winctl compat-window --title "Notepad"
 ```
 
 These commands resolve a target window and avoid focusing it.
+
+## Capture Backends
+
+- `printwindow`: Uses the Windows `PrintWindow` API. It does not focus or raise the window, and can work when the target is covered. Some apps return blank or fail.
+- `bitblt`: Captures the target rectangle from the current desktop. It is safe and does not focus, but can include occlusion.
+- `auto`: Tries `printwindow` first, then falls back to `bitblt` with diagnostics unless `--no-fallback` is set.
+
 
 ## Background Token Actions
 
 ```powershell
 python -m winctl invoke-token --text "OK" --dry-run
+python -m winctl invoke-token --text "OK" --after
 python -m winctl set-token-text --type edit "hello" --dry-run
 python -m winctl select-token --text "Choice" --dry-run
 python -m winctl scroll-token --text "List" --amount -5 --dry-run

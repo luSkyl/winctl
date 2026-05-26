@@ -207,3 +207,35 @@ def test_mcp_invoke_token_expect_title_checks_target_window(tmp_path, monkeypatc
     assert result["mode"] == "background"
     assert result["guard"]["passed"] is False
     assert result["guard"]["checked_window"]["title"] == "Calculator"
+
+
+def test_trace_doctor_reports_background_missing_after(tmp_path) -> None:
+    log_path = tmp_path / "actions.jsonl"
+    log_path.write_text(
+        json.dumps(
+            {
+                "timestamp": "t1",
+                "command": "invoke-token",
+                "trace_id": "tr_bg",
+                "result": {
+                    "ok": True,
+                    "mode": "background",
+                    "dry_run": False,
+                    "guard": {"passed": True},
+                    "target_window": {"title": "App"},
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    report = trace.doctor_trace(log_path)
+    assert report["summary"]["missing_after"] == 1
+    assert any(issue["message"] == "Background action did not include after evidence" for issue in report["issues"])
+
+
+def test_mcp_compat_window_delegates(monkeypatch) -> None:
+    monkeypatch.setattr(mcp.compat, "window_report", lambda **_kwargs: {"ok": True, "window": {"title": "App"}})
+    result = mcp.compat_window(title="App", include_screenshot=False)
+    assert result["ok"] is True
+    assert result["window"]["title"] == "App"

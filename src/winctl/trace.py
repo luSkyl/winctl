@@ -65,6 +65,7 @@ def export_trace(output: Path | None = None, path: Path | None = None) -> dict[s
 
 ACTION_COMMANDS = {"click", "move", "type", "paste", "hotkey", "key", "scroll", "click-token", "click-text", "invoke-token", "set-token-text", "select-token", "scroll-token"}
 FOREGROUND_COMMANDS = {"click", "move", "type", "paste", "hotkey", "key", "scroll", "click-token", "click-text", "focus"}
+BACKGROUND_COMMANDS = {"invoke-token", "set-token-text", "select-token", "scroll-token"}
 
 
 def doctor_trace(path: Path | None = None) -> dict[str, Any]:
@@ -115,6 +116,9 @@ def doctor_trace(path: Path | None = None) -> dict[str, Any]:
             if isinstance(result, dict) and result.get("mode") == "foreground" and not result.get("after"):
                 summary["missing_after"] += 1
                 issues.append({"line": line, "command": command, "kind": "missing_after", "message": "Foreground action did not include after verification screenshot"})
+            if command in BACKGROUND_COMMANDS and isinstance(result, dict) and result.get("ok") is True and result.get("dry_run") is not True and not result.get("after"):
+                summary["missing_after"] += 1
+                issues.append({"line": line, "command": command, "kind": "missing_after", "message": "Background action did not include after evidence"})
     return {
         "path": str(path or action_log_path()),
         "ok": not issues,

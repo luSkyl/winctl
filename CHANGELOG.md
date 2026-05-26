@@ -1,5 +1,14 @@
 ﻿# Changelog
 
+## 0.7.0-alpha
+
+- Added window capture backends for background observation: `printwindow`, `bitblt`, and `auto` fallback.
+- Added `compat-window` diagnostics for capture, UIA pattern, and background action readiness.
+- Added background action `--after` evidence capture without focusing or moving the mouse.
+- Extended MCP with `compat_window`, capture backend options, and background action after-evidence parameters.
+- Hardened `trace doctor` to flag successful background actions that lack after evidence.
+- Added compatibility workflow docs, examples, and non-interactive tests.
+
 ## 0.6.0-alpha
 
 - Added background-first capability schema for tokens and action results.

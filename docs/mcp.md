@@ -20,6 +20,7 @@ If the MCP SDK is not installed, WinCtl exits with a concise installation hint.
 
 - `observe`
 - `tokenize`
+- `compat_window`
 - `tokens`
 - `resolve_token`
 - `click_token`
@@ -58,4 +59,4 @@ Action tools including `click_token`, `invoke_token`, `set_token_text`, `select_
 
 Action tools default to safe behavior where possible. Background token tools use UIA patterns. Foreground-capable tools such as `click_token`, `paste_text`, `type_text`, and `hotkey` default to `dry_run=true` and block real execution unless `allow_foreground=true`. Use `expect_title` or `expect_process` before non-dry-run actions.
 
-Action tool responses include `trace_id`, `session_id`, `guard`, and `target_window` so an agent can audit what it intended to do before continuing.
+Action tool responses include `trace_id`, `session_id`, `guard`, `target_window`, and optional `after` evidence so an agent can audit what it intended to do before continuing. `tokenize` and `compat_window` accept capture backend options; background token actions accept `after`, `after_backend`, and `allow_after_fallback`.

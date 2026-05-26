@@ -4,14 +4,16 @@ WinCtl is a tool layer. The agent remains responsible for planning, risk assessm
 
 ## Default Workflow
 
-1. `observe`
-2. `tokenize --compact --background`
-3. `tokens --compact --clickable --sort score`
-4. `resolve-token --text "..." --match exact`
-5. `invoke-token --text "..." --dry-run`
-6. Use foreground `click-token --allow-foreground` only after explicit approval
-7. `trace doctor`
-8. `observe`
+1. `observe` or `observe-window --capture-backend auto`
+2. `compat-window --title "..."` for unknown apps
+3. `tokenize --compact --background --capture-backend auto`
+4. `tokens --compact --clickable --sort score`
+5. `resolve-token --text "..." --match exact`
+6. `invoke-token --text "..." --dry-run`
+7. `invoke-token --text "..." --after` only for low-risk UIA actions
+8. Use foreground `click-token --allow-foreground` only after explicit approval
+9. `trace doctor`
+10. `observe`
 
 ## Allowed Without Extra Confirmation
 

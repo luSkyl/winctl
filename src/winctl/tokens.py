@@ -116,6 +116,8 @@ def tokenize(
     title: str | None = None,
     hwnd: int | None = None,
     exact: bool = False,
+    capture_backend: str = "auto",
+    allow_capture_fallback: bool = True,
 ) -> dict[str, object]:
     started = time.monotonic()
     active_window = windows.active_window_json()
@@ -127,7 +129,10 @@ def tokenize(
         target_window = active_window
     capture_rect = _rect_from_window(target_window) if (active_window_only or background_mode or hwnd is not None or title) else None
     screenshot_path = runs_dir() / "tokenize.bmp"
-    shot = screen.screenshot(screenshot_path, rect=capture_rect)
+    if target_window and (background_mode or hwnd is not None or title):
+        shot = screen.screenshot_window(screenshot_path, int(target_window["hwnd"]), backend=capture_backend, allow_fallback=allow_capture_fallback)
+    else:
+        shot = screen.screenshot(screenshot_path, rect=capture_rect)
     diagnostics: list[dict[str, object]] = []
 
     raw_tokens: list[dict[str, object]] = []
@@ -160,6 +165,8 @@ def tokenize(
         "compact": compact,
         "active_window_only": active_window_only,
         "background": background_mode,
+        "capture_backend": capture_backend,
+        "allow_capture_fallback": allow_capture_fallback,
         "dedupe": dedupe,
         "screen": screen.screen_info(),
         "active_window": active_window,

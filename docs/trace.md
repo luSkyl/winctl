@@ -13,7 +13,7 @@ python -m winctl trace doctor
 
 Trace commands are read-only. They do not observe, click, type, or change the desktop.
 
-## v0.6 Trace Context
+## v0.7 Trace Context
 
 Action results and action log entries include:
 
@@ -35,6 +35,7 @@ Action results and action log entries include:
 - Failed action results.
 - Missing or failed `guard` audits.
 - Missing `--after` evidence for foreground action commands.
+- Missing after evidence for successful background actions.
 - Unauthorized foreground execution.
 - Missing `target_window`.
 - `requires_foreground` fallback cases.

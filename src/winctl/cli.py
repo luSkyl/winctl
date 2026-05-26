@@ -9,7 +9,7 @@ from typing import Any
 from . import __version__
 from . import clipboard as clipboard_ctl
 from . import input as input_ctl
-from . import background, logs, ocr, safety, screen, tokens, trace, windows
+from . import background, compat, logs, ocr, safety, screen, tokens, trace, windows
 from .inspect import inspect_active_window, inspect_window
 from .jsonutil import error, ok, print_json
 from .paths import resolve_output_path, runs_dir
@@ -29,6 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     observe_window.add_argument("--hwnd", type=int, default=None)
     observe_window.add_argument("--exact", action="store_true")
     observe_window.add_argument("--background", action="store_true", default=True)
+    observe_window.add_argument("--capture-backend", choices=screen.WINDOW_CAPTURE_BACKENDS, default="auto")
+    observe_window.add_argument("--no-fallback", action="store_true", help="Do not fall back from PrintWindow to BitBlt")
     observe_window.add_argument("--output", "-o", default=None)
 
     screenshot = subparsers.add_parser("screenshot", help="Capture screenshot")
@@ -123,6 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
     tokenize.add_argument("--title", default=None, help="Target window title for background tokenization")
     tokenize.add_argument("--hwnd", type=int, default=None, help="Target window handle for background tokenization")
     tokenize.add_argument("--exact", action="store_true", help="Use exact title matching for --title")
+    tokenize.add_argument("--capture-backend", choices=screen.WINDOW_CAPTURE_BACKENDS, default="auto", help="Window capture backend for background tokenization")
+    tokenize.add_argument("--no-capture-fallback", action="store_true", help="Do not fall back from PrintWindow to BitBlt")
     tokenize.add_argument("--dedupe", dest="dedupe", action="store_true", default=True, help="Deduplicate equivalent tokens; enabled by default")
     tokenize.add_argument("--no-dedupe", dest="dedupe", action="store_false", help="Keep raw duplicate tokens")
 
@@ -186,6 +190,15 @@ def build_parser() -> argparse.ArgumentParser:
     add_background_token_options(scroll_token)
     scroll_token.add_argument("--amount", type=int, default=0)
 
+    compat_window = subparsers.add_parser("compat-window", help="Diagnose background observe/action support for a window")
+    compat_window.add_argument("--title", default=None)
+    compat_window.add_argument("--hwnd", type=int, default=None)
+    compat_window.add_argument("--exact", action="store_true")
+    compat_window.add_argument("--capture-backend", choices=screen.WINDOW_CAPTURE_BACKENDS, default="auto")
+    compat_window.add_argument("--no-fallback", action="store_true")
+    compat_window.add_argument("--no-screenshot", action="store_true")
+    compat_window.add_argument("--max-depth", type=int, default=5)
+
     wait_window = subparsers.add_parser("wait-window", help="Wait for a visible window title")
     wait_window.add_argument("title")
     wait_window.add_argument("--timeout", type=float, default=10.0)
@@ -243,6 +256,9 @@ def add_background_token_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--min-confidence", type=float, default=None)
     parser.add_argument("--sort", choices=tokens.TOKEN_SORTS, default="position")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--after", action="store_true", help="Capture target window after a successful background action")
+    parser.add_argument("--after-backend", choices=screen.WINDOW_CAPTURE_BACKENDS, default="auto")
+    parser.add_argument("--no-after-fallback", action="store_true")
     parser.add_argument("--background-only", action="store_true", default=True)
     parser.add_argument("--allow-foreground", action="store_true")
     parser.add_argument("--expect-title", default=None)
@@ -353,7 +369,7 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         if info is None:
             return error("No matching window", hwnd=args.hwnd, title=args.title), 2
         output = resolve_output_path(args.output, "window.bmp")
-        shot = screen.screenshot(output, rect=info.rect)
+        shot = screen.screenshot_window(output, info.hwnd, backend=args.capture_backend, allow_fallback=not args.no_fallback)
         return ok(window=info.as_dict(), screenshot=shot, mode="background", background=True, focused=False), 0
 
     if command == "screenshot":
@@ -537,6 +553,8 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             title=args.title,
             hwnd=args.hwnd,
             exact=args.exact,
+            capture_backend=args.capture_backend,
+            allow_capture_fallback=not args.no_capture_fallback,
         )
         return ok(tokenize=data, tokens_path=str(output_path or tokens.default_tokens_path())), 0
 
@@ -674,10 +692,25 @@ def execute(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             value=getattr(args, "value", None),
             amount=getattr(args, "amount", None),
         )
-        payload = traced_result(command, {**result, "guard": guard, "target_window": target_window, "tokens_path": str(tokens_path or tokens.default_tokens_path()), "background_only": args.background_only, "allow_foreground": args.allow_foreground})
+        after = background.capture_after_window(target_window, bool(args.after and not args.dry_run and result.get("ok")), backend=args.after_backend, allow_fallback=not args.no_after_fallback)
+        payload = traced_result(command, {**result, "guard": guard, "target_window": target_window, "tokens_path": str(tokens_path or tokens.default_tokens_path()), "background_only": args.background_only, "allow_foreground": args.allow_foreground, "after": after})
         if not args.dry_run and payload.get("ok"):
-            logs.log_action(command, {"token_id": token.get("id"), "key": token.get("key"), "action": action, "tokens_path": str(tokens_path or tokens.default_tokens_path())}, payload)
+            logs.log_action(command, {"token_id": token.get("id"), "key": token.get("key"), "action": action, "tokens_path": str(tokens_path or tokens.default_tokens_path()), "after": bool(args.after)}, payload)
         return payload, 0 if payload.get("ok") else 2
+
+    if command == "compat-window":
+        report = compat.window_report(
+            hwnd=args.hwnd,
+            title=args.title,
+            exact=args.exact,
+            capture_backend=args.capture_backend,
+            allow_fallback=not args.no_fallback,
+            include_screenshot=not args.no_screenshot,
+            max_depth=max(0, args.max_depth),
+        )
+        if not report.get("ok"):
+            return error(str(report.get("error") or "compat-window failed"), compat=report), 2
+        return ok(compat=report), 0
 
     if command == "wait-window":
         info = windows.wait_for_window(args.title, timeout=args.timeout, exact=args.exact, poll_interval=args.poll_interval)

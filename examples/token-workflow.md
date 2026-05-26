@@ -4,11 +4,13 @@ Use background tokens when you want the agent to operate UI elements without raw
 
 ```powershell
 cd E:\javaProject\winctl
+python -m winctl compat-window --title "Target App"
 python -m winctl observe-window --title "Target App" --background
-python -m winctl tokenize --title "Target App" --background --compact
+python -m winctl tokenize --title "Target App" --background --compact --capture-backend auto
 python -m winctl tokens --compact --sort score
 python -m winctl resolve-token --text "OK" --match exact
 python -m winctl invoke-token --text "OK" --match exact --dry-run
+python -m winctl invoke-token --text "OK" --match exact --after
 python -m winctl trace doctor
 ```
 

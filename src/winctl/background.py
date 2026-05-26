@@ -68,6 +68,8 @@ def unsupported_background_payload(action: str, token: dict[str, object] | None,
     return {
         "ok": False,
         "error": reason,
+        "reason": reason,
+        "failure_kind": "requires_foreground",
         "action": action,
         "mode": "background",
         "backend": backend,
@@ -86,6 +88,20 @@ def target_window_for_token(token: dict[str, object]) -> dict[str, object] | Non
 
     info = windows.find_window_by_hwnd(int(hwnd))
     return None if info is None else info.as_dict()
+
+
+def capture_after_window(target_window: dict[str, object] | None, enabled: bool, backend: str = "auto", allow_fallback: bool = True) -> dict[str, object] | None:
+    if not enabled:
+        return None
+    try:
+        from . import screen
+        from .paths import runs_dir
+
+        if isinstance(target_window, dict) and target_window.get("hwnd"):
+            return screen.screenshot_window(runs_dir() / "after.bmp", int(target_window["hwnd"]), backend=backend, allow_fallback=allow_fallback)
+        return screen.screenshot(runs_dir() / "after.bmp")
+    except Exception as exc:
+        return {"ok": False, "backend": backend, "error": str(exc), "exception": type(exc).__name__}
 
 
 def background_action_payload(action: str, token: dict[str, object], dry_run: bool = True, value: str | None = None, amount: int | None = None) -> dict[str, object]:
